@@ -1,0 +1,233 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v6.1.1
+
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "22"
+          cache: pnpm
+
+      - name: Verify tag matches package versions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "$env:GITHUB_REF_NAME"
+          $extManifest = Get-Content "packages/eda-extension/extension.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          $expectedTag = "v$($extManifest.version)"
+          if ($tag -ne $expectedTag) {
+            throw "Release tag '$tag' does not match extension.json version '$($extManifest.version)' (expected '$expectedTag')"
+          }
+          foreach ($pkgFile in @("package.json", "packages/core/package.json", "packages/mcp-server/package.json", "packages/eda-extension/package.json")) {
+            $pkgJson = Get-Content $pkgFile -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($pkgJson.version -ne $extManifest.version) {
+              throw "$pkgFile version '$($pkgJson.version)' does not match extension.json version '$($extManifest.version)'"
+            }
+          }
+          $srvTs = Get-Content "packages/mcp-server/src/server.ts" -Raw -Encoding UTF8
+          if ($srvTs -notmatch ('SERVER_VERSION\s*=\s*"' + [regex]::Escape($extManifest.version) + '"')) {
+            throw "packages/mcp-server/src/server.ts SERVER_VERSION does not match '$($extManifest.version)'"
+          }
+          Write-Host "[OK] Tag $tag matches all 5 manifests and SERVER_VERSION at version $($extManifest.version)"
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm catalog:check
+      - run: pnpm test
+      - run: pnpm --filter @jlceda-typed-mcp/eda-extension package:with-server
+      - name: Verify packaged .eext and embedded server zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $manifest = Get-Content "packages/eda-extension/extension.json" -Raw -Encoding UTF8 | ConvertFrom-Json
+          $prodEext = "packages/eda-extension/build/$($manifest.name)_v$($manifest.version).eext"
+          $zip = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path -LiteralPath $prodEext).Path)
+          try {
+            $names = @($zip.Entries | ForEach-Object { $_.FullName })
+            $bad = @($names | Where-Object { $_ -like "*\*" -or $_.StartsWith("/") -or $_ -match "^[A-Za-z]:" -or ($_ -split "/" | Where-Object { $_ -eq ".." -or $_ -eq "." }).Count -gt 0 })
+            if ($bad.Count -gt 0) { throw "Unsafe or non-POSIX entry in ${prodEext}: $($bad[0])" }
+            if (@($names | Where-Object { $_ -match "^iframe/src(/|$)" }).Count -gt 0) { throw "Raw iframe/src directory must not be included in $prodEext" }
+            foreach ($req in @("extension.json", "README.md", "CHANGELOG.md", "dist/index.js", "iframe/settings.html", "images/logo.png", "images/banner.jpg", "assets/jlceda-typed-mcp-server.zip", "LICENSE", "LICENSE-MITNC-1.0", "LICENSE-AGPL-3.0-or-later")) {
+              if ($names -cnotcontains $req) { throw "Missing required entry '$req' in $prodEext" }
+            }
+            $srHtml = New-Object System.IO.StreamReader($zip.GetEntry("iframe/settings.html").Open(), [System.Text.Encoding]::UTF8)
+            try {
+              $settingsHtml = $srHtml.ReadToEnd()
+            } finally { $srHtml.Dispose() }
+            if ($settingsHtml.Contains("`r")) { throw "CRLF found in packaged iframe/settings.html of $prodEext" }
+            if ($settingsHtml.Contains("__JLCEDA_SETTINGS_TOPIC__")) { throw "Unreplaced topic placeholder in $prodEext" }
+            if ($settingsHtml -match "(?i)script-src[^;]*unsafe-inline") { throw "unsafe-inline left in script-src of $prodEext" }
+            if ([regex]::Matches($settingsHtml, "(?i)http-equiv\s*=\s*[`"']?Content-Security-Policy").Count -ne 1) { throw "Expected exactly 1 CSP meta tag in $prodEext" }
+            if ([regex]::Matches($settingsHtml, "(?i)<script\b").Count -ne 1 -or [regex]::Matches($settingsHtml, "(?i)</script\b").Count -ne 1 -or [regex]::Matches($settingsHtml, "(?i)</script>").Count -ne 1) { throw "Expected exactly 1 <script> block in $prodEext" }
+            $cspMatch = [regex]::Match($settingsHtml, "(?i)script-src\s+'sha256-([^']+)'")
+            $scriptMatch = [regex]::Match($settingsHtml, "(?i)<script>([\s\S]*?)</script>")
+            if (-not $cspMatch.Success -or -not $scriptMatch.Success) { throw "Missing CSP sha256 or <script> in $prodEext" }
+            $shaObj = [System.Security.Cryptography.SHA256]::Create()
+            try {
+              $actualHash = [Convert]::ToBase64String($shaObj.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($scriptMatch.Groups[1].Value)))
+            } finally { $shaObj.Dispose() }
+            if ($actualHash -ne $cspMatch.Groups[1].Value) {
+              throw "CSP sha256 mismatch in ${prodEext}: expected=$($cspMatch.Groups[1].Value) actual=$actualHash"
+            }
+            $tmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("rel-srv-" + [guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Path $tmpDir | Out-Null
+            try {
+              $srvZipPath = Join-Path $tmpDir "srv.zip"
+              $srvEntry = $zip.GetEntry("assets/jlceda-typed-mcp-server.zip")
+              if (-not $srvEntry) { throw "Missing embedded server bundle 'assets/jlceda-typed-mcp-server.zip' in $prodEext" }
+              [System.IO.Compression.ZipFileExtensions]::ExtractToFile($srvEntry, $srvZipPath, $true)
+              $inner = [System.IO.Compression.ZipFile]::OpenRead($srvZipPath)
+              try {
+                $innerNames = @($inner.Entries | ForEach-Object { $_.FullName })
+                $prefix = "jlceda-typed-mcp-server_v$($manifest.version)"
+                $innerBad = @($innerNames | Where-Object {
+                  -not $_.StartsWith("$prefix/", [System.StringComparison]::Ordinal) -or
+                  $_ -like "*\*" -or
+                  $_.StartsWith("/") -or
+                  $_ -match "^[A-Za-z]:" -or
+                  ($_ -split "/" | Where-Object { $_ -eq ".." -or $_ -eq "." }).Count -gt 0 -or
+                  $_ -match "(^|/)node_modules/\.bin(/|$)|\.d\.(ts|mts|cts)(\.map)?$|\.(js|mjs|cjs)\.map$"
+                })
+                if ($innerBad.Count -gt 0) { throw "Disallowed entry inside embedded server zip: $($innerBad[0])" }
+                foreach ($innerReq in @("$prefix/dist/server.js", "$prefix/快速开始.txt", "$prefix/LICENSE", "$prefix/LICENSE-MITNC-1.0", "$prefix/LICENSE-AGPL-3.0-or-later")) {
+                  if ($innerNames -cnotcontains $innerReq) { throw "Missing '$innerReq' inside embedded server zip" }
+                }
+              } finally { $inner.Dispose() }
+            } finally { Remove-Item -Recurse -Force -LiteralPath $tmpDir -ErrorAction SilentlyContinue }
+          } finally { $zip.Dispose() }
+          Write-Host "[OK] Verified $prodEext and embedded server zip"
+      - run: pnpm audit --audit-level=low
+
+      - name: Build and smoke-test standalone MCP server bundles
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./packages/mcp-server/package.json').version")"
+          PREFIX="jlceda-typed-mcp-server_v${VERSION}"
+          OUT_DIR="packages/mcp-server/build"
+          STAGE_DIR="${OUT_DIR}/${PREFIX}"
+          rm -rf "${OUT_DIR}"
+          mkdir -p "${OUT_DIR}"
+
+          pnpm --config.node-linker=hoisted --filter @jlceda-typed-mcp/mcp-server deploy --prod "${STAGE_DIR}"
+
+          # Keep runtime artifacts and user docs/licenses only; omit monorepo lock/workspace files, .bin symlinks, and type/map files.
+          find "${STAGE_DIR}" -type d -path '*/node_modules/.bin' -exec rm -rf {} +
+          rm -f "${STAGE_DIR}/pnpm-lock.yaml" "${STAGE_DIR}/pnpm-workspace.yaml"
+          find "${STAGE_DIR}" -type f \( -iname '*.d.ts' -o -iname '*.d.mts' -o -iname '*.d.cts' -o -iname '*.d.ts.map' -o -iname '*.d.mts.map' -o -iname '*.d.cts.map' -o -iname '*.js.map' -o -iname '*.mjs.map' -o -iname '*.cjs.map' \) -delete
+          cp README.md README.en.md LICENSE LICENSE-MITNC-1.0 LICENSE-AGPL-3.0-or-later "${STAGE_DIR}/"
+          cp -r docs "${STAGE_DIR}/docs"
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const version = process.argv[1];
+            const out = process.argv[2];
+            const text = [
+              `jlceda-typed-mcp-server v${version} 快速开始`,
+              "======================================",
+              "",
+              "说明：本转接程序是 Node.js 服务（没有 .exe，也不是双击运行的程序），需要本机安装 Node.js >= 22.12.0，入口：dist/server.js。",
+              "",
+              "---------------- 复制下面整段发给 AI（扩展桥接模式） ----------------",
+              "请帮我自动配置 jlceda-typed-mcp（嘉立创 EDA 专业版扩展桥接模式）：",
+              "1. 检查 Node.js 版本（node -v），必须 >= 22.12.0。",
+              `2. 确认 jlceda-typed-mcp-server_v${version}/dist/server.js 所在稳定目录。`,
+              "3. 加密随机生成 >= 16 位口令（不要提交到 Git）。",
+              "4. 配置 MCP 服务 jlceda-typed-ext（--transport stdio --adapter ext --ext-host 127.0.0.1 --ext-port 8765 --preset review，env.JLCEDA_EXT_BRIDGE_TOKEN）。",
+              "   如需开启写操作或高危能力，需同时调整服务端 --preset / overrides 与插件面板「第 3 步」开关。",
+              "5. 把 ws://127.0.0.1:8765/bridge/ws 和口令告诉我，我去插件面板点“连接 AI 助手”。",
+              "---------------------------------------------------------------------",
+              "",
+              "完整说明与免责声明见 README.md。",
+              "",
+            ].join("\n");
+            fs.writeFileSync(path.join(out, "快速开始.txt"), text, "utf8");
+          ' "${VERSION}" "${STAGE_DIR}"
+
+          # Fail closed if any symlink exists (ensures portable extraction on Windows without Developer Mode).
+          SYMLINKS="$(find "${STAGE_DIR}" -type l)"
+          if [ -n "${SYMLINKS}" ]; then
+            echo "ERROR: Unexpected symlinks in standalone server bundle:" >&2
+            echo "${SYMLINKS}" >&2
+            exit 1
+          fi
+
+          # Smoke-test standalone server outside the monorepo over stdio.
+          SMOKE_TMP="$(mktemp -d)"
+          trap 'rm -rf "${SMOKE_TMP}"' EXIT
+          cp -r "${STAGE_DIR}" "${SMOKE_TMP}/${PREFIX}"
+          STDIO_OUT="$(printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"%s"}}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n' "${VERSION}" | node "${SMOKE_TMP}/${PREFIX}/dist/server.js" --transport stdio --preset review)"
+          echo "${STDIO_OUT}" | node -e "
+            const fs = require('node:fs');
+            const lines = fs.readFileSync(0, 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l));
+            const init = lines.find((m) => m.id === 1);
+            if (!init || init.result?.serverInfo?.version !== process.argv[1]) {
+              console.error('Standalone serverInfo.version mismatch:', init?.result?.serverInfo);
+              process.exit(1);
+            }
+            const list = lines.find((m) => m.id === 2);
+            if (!list || !Array.isArray(list.result?.tools) || list.result.tools.length !== 7) {
+              console.error('Standalone review preset smoke test failed:', list);
+              process.exit(1);
+            }
+            console.log('[OK] Standalone server v' + process.argv[1] + ' review preset returned', list.result.tools.length, 'tools');
+          " "${VERSION}"
+
+          tar -C "${OUT_DIR}" -czf "${OUT_DIR}/${PREFIX}.tar.gz" "${PREFIX}"
+          (cd "${OUT_DIR}" && zip -r "${PREFIX}.zip" "${PREFIX}" >/dev/null)
+          rm -rf "${STAGE_DIR}"
+          ls -lh "${OUT_DIR}"
+
+      - name: Collect release assets and generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./packages/mcp-server/package.json').version")"
+          EXT_NAME="$(node -p "require('./packages/eda-extension/extension.json').name")"
+          if [ "${EXT_NAME}" != "jlceda-typed-mcp-bridge" ]; then
+            echo "ERROR: Unexpected extension.json name: ${EXT_NAME}" >&2
+            exit 1
+          fi
+          DIST_DIR="release-assets"
+          rm -rf "${DIST_DIR}"
+          mkdir -p "${DIST_DIR}"
+          cp "packages/eda-extension/build/${EXT_NAME}_v${VERSION}.eext" "${DIST_DIR}/"
+          cp "packages/mcp-server/build/jlceda-typed-mcp-server_v${VERSION}.tar.gz" "${DIST_DIR}/"
+          cp "packages/mcp-server/build/jlceda-typed-mcp-server_v${VERSION}.zip" "${DIST_DIR}/"
+          (cd "${DIST_DIR}" && sha256sum "${EXT_NAME}_v${VERSION}.eext" "jlceda-typed-mcp-server_v${VERSION}.tar.gz" "jlceda-typed-mcp-server_v${VERSION}.zip" > SHA256SUMS.txt)
+          cat "${DIST_DIR}/SHA256SUMS.txt"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3.1.1
+        with:
+          generate_release_notes: true
+          files: |
+            release-assets/jlceda-typed-mcp-bridge_v*.eext
+            release-assets/jlceda-typed-mcp-server_v*.tar.gz
+            release-assets/jlceda-typed-mcp-server_v*.zip
+            release-assets/SHA256SUMS.txt

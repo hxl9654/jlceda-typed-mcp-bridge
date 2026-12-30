@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';" />
+  <title>AI 助手桥接设置</title>
+  <style>
+/*__JLCEDA_SETTINGS_CSS__*/
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>AI 助手桥接设置（jlceda-typed-mcp-bridge）</h1>
+      <p class="subtitle">只允许连接本机电脑上的转接程序；连接口令仅临时放在内存中，不会保存到硬盘。</p>
+    </div>
+    <div>
+      <span id="envText" class="note"></span>
+      <span id="permBadge" class="perm-badge">已授权外部交互</span>
+    </div>
+  </header>
+
+  <div id="permBanner" class="perm-banner" role="alert">
+    <span><strong>未开启「允许外部交互」权限</strong>：请前往「高级 → 扩展管理器 → 已安装」，找到本插件并勾选「允许外部交互」，否则无法连接 AI 助手。</span>
+    <button id="recheckPermBtn" class="warn" type="button">重新检测</button>
+  </div>
+
+  <main class="layout">
+    <section class="col">
+      <div class="card">
+        <div class="card-title">
+          <strong>第 1 步 · 准备转接程序并接入 AI 工具</strong>
+          <button id="exportBundleBtn" class="primary" type="button">导出转接程序 (.zip)</button>
+        </div>
+        <p class="note">需 Node.js &gt;= 22.12.0（无 .exe；仅桌面版可免装插件，直连官方 CLI）。点右上角导出后，复制下方提示词发给 AI（Cursor / Claude Code 等）即可自动配好。</p>
+        <div style="margin-top:6px;">
+          <textarea id="aiPromptPreview" rows="9" aria-label="AI 接入提示词" readonly></textarea>
+        </div>
+        <div class="row" style="margin-top:6px;">
+          <button id="copyPromptBtn" class="primary" type="button">复制接入提示词</button>
+        </div>
+        <details class="manual-json">
+          <summary>手动配置：查看 / 复制 mcpServers JSON（进阶）</summary>
+          <div style="margin-top:6px;">
+            <textarea id="mcpConfigPreview" rows="6" readonly></textarea>
+          </div>
+          <div class="row" style="margin-top:6px;">
+            <button id="copyConfigBtn" type="button">复制 MCP 配置 JSON</button>
+          </div>
+        </details>
+        <div id="setupFeedback" class="status-msg"></div>
+        <div id="previewWarn" class="preview-warn"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title" style="margin-bottom:4px;">
+          <strong>第 2 步 · 连接 AI 助手</strong>
+          <button id="refreshBtn" class="subtle" type="button">刷新</button>
+        </div>
+        <div class="note" style="margin:0 0 8px;">
+          <span id="statusDot" class="status-dot" style="margin-right:4px;"></span>
+          <span id="statusText">正在读取状态...</span>
+        </div>
+        <div class="row">
+          <div class="grow">
+            <label class="field" for="bridgeUrl">本机服务地址</label>
+            <input id="bridgeUrl" type="text" placeholder="ws://127.0.0.1:8765/bridge/ws" spellcheck="false" autocomplete="off" />
+          </div>
+        </div>
+        <div class="row">
+          <div class="grow">
+            <label class="field" for="tokenInput">连接口令（由你或 AI 随机生成，≥ 16 位，无需去嘉立创申请）</label>
+            <input id="tokenInput" type="password" placeholder="粘贴口令（仅存内存不落盘；留空可沿用当前内存口令）" spellcheck="false" autocomplete="off" />
+          </div>
+        </div>
+        <div class="row">
+          <button id="saveBtn" type="button">保存地址</button>
+          <button id="connectBtn" class="primary" type="button">连接 AI 助手</button>
+          <button id="disconnectBtn" type="button">断开连接</button>
+        </div>
+        <p id="permFallbackNote" class="note">连接后自动刷新状态。</p>
+        <div id="feedback" class="status-msg"></div>
+        <details id="denialsPanel" class="manual-json">
+          <summary id="denialsSummary">最近拦截记录（0）</summary>
+          <div class="row" style="justify-content:space-between;margin:6px 0 4px;">
+            <label class="note" style="display:flex;align-items:center;gap:5px;margin:0;cursor:pointer;">
+              <input id="notifyOnDenyToggle" type="checkbox" checked />
+              拦截时弹出轻量提示
+            </label>
+            <button id="clearDenialsBtn" class="subtle" type="button">清空记录</button>
+          </div>
+          <div id="denialsList" class="denial-list"></div>
+        </details>
+      </div>
+    </section>
+
+    <section class="col">
+      <div class="card">
+        <div class="cap-sticky">
+          <div class="card-title" style="margin-bottom:6px;">
+            <strong>第 3 步（可选）· 允许 AI 做什么？（共 28 项独立开关）</strong>
+            <span id="capSummary" class="note"></span>
+          </div>
+          <div class="row" style="margin:0;">
+            <label for="presetSelect" class="note" style="margin:0;white-space:nowrap;">权限预设</label>
+            <select id="presetSelect" style="width:128px;">
+              <option value="review">只读（默认）</option>
+              <option value="standard">常规编辑</option>
+              <option value="strict">全部关闭</option>
+            </select>
+            <button id="saveCapsBtn" class="primary" type="button">保存权限设置</button>
+            <button id="resetBtn" class="warn" type="button">恢复默认</button>
+          </div>
+          <div id="capFeedback" class="status-msg"></div>
+        </div>
+        <p class="note" style="margin:2px 0 6px;">灰色条目为「仅桌面命令行可用」或「扩展模式下暂不可用」，不可勾选；开启高风险或删除权限前请先备份工程。</p>
+        <div id="capContainer"></div>
+      </div>
+    </section>
+  </main>
+
+  <div id="criticalModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="criticalModalTitle">
+    <div class="modal-box">
+      <h2 id="criticalModalTitle" class="modal-title">确认开启「极高风险」权限？</h2>
+      <p class="note" style="margin:0;font-size:12px;color:#fecaca;">以下极高风险能力一旦开启，AI 可能造成不可逆损失或敏感信息泄露。请确认你已备份工程并清楚风险：</p>
+      <ul id="criticalModalList" class="modal-list"></ul>
+      <div class="modal-actions">
+        <button id="criticalCancelBtn" type="button">取消</button>
+        <button id="criticalConfirmBtn" class="danger" type="button" disabled>确认开启（3s）</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+/*__JLCEDA_SETTINGS_JS__*/
+  </script>
+</body>
+</html>

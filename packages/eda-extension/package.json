@@ -1,0 +1,19 @@
+{
+  "name": "@jlceda-typed-mcp/eda-extension",
+  "version": "0.1.0",
+  "description": "Marketplace-ready .eext extension bridge enforcing the unified 28-switch capability table inside JLCEDA Pro / EasyEDA Pro",
+  "license": "LicenseRef-MITNC-1.0 OR AGPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json --noEmit && tsx scripts/package-eext.ts --bundle-only",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "package": "tsx scripts/package-eext.ts",
+    "package:with-server": "tsx scripts/package-eext.ts --with-server-bundle",
+    "package:smoke": "tsx scripts/package-eext.ts --smoke",
+    "clean": "node -e \"const fs=require('node:fs');fs.rmSync('dist',{recursive:true,force:true});fs.rmSync('build',{recursive:true,force:true});\""
+  },
+  "dependencies": {
+    "@jlceda/pro-api-types": "0.4.34",
+    "@jlceda-typed-mcp/core": "workspace:*"
+  }
+}

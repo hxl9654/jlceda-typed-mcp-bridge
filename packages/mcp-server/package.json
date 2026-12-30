@@ -1,0 +1,33 @@
+{
+  "name": "@jlceda-typed-mcp/mcp-server",
+  "version": "0.1.0",
+  "description": "Standalone capability-gated MCP server for JLCEDA Pro / EasyEDA Pro (stdio + authenticated loopback Streamable HTTP)",
+  "license": "LicenseRef-MITNC-1.0 OR AGPL-3.0-or-later",
+  "type": "module",
+  "bin": {
+    "jlceda-typed-mcp": "./dist/server.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "clean": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\""
+  },
+  "dependencies": {
+    "@jlceda-typed-mcp/core": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "ws": "8.23.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/ws": "8.18.0"
+  }
+}

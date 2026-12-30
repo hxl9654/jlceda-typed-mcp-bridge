@@ -1,0 +1,19 @@
+Dual License Notice — jlceda-typed-mcp
+========================================
+
+Copyright (c) 2026 Xianglong He
+
+SPDX-License-Identifier: LicenseRef-MITNC-1.0 OR AGPL-3.0-or-later
+
+This project is dual-licensed under your choice of EITHER:
+
+1. MIT + NO CLAUDE License (MITNC-1.0)
+   See LICENSE-MITNC-1.0 for the full verbatim text.
+
+2. GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)
+   See LICENSE-AGPL-3.0-or-later for the full verbatim text.
+
+Under the SPDX `OR` dual-licensing election, any recipient may elect to
+receive, use, modify, and redistribute this work under EITHER license.
+For example, a party excluded under MITNC-1.0 may instead comply with all
+terms and network-source copyleft obligations of AGPL-3.0-or-later.
