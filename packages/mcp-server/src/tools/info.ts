@@ -88,7 +88,8 @@ export const INFO_TOOLS: readonly RegisteredToolDef[] = [
               ok: false,
               code: "capability_disabled",
               capability: "host.fs_read_allowlist",
-              message: "action=format_validate reads a host file and requires capability \"host.fs_read_allowlist\".",
+              message: 'Server policy denied action=format_validate: reading a host file requires capability "host.fs_read_allowlist".',
+              details: { deniedBy: "server" },
             });
           }
           if (typeof input.file !== "string" || !input.file.trim()) {

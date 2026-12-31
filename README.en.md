@@ -55,29 +55,29 @@ pnpm --filter @jlceda-typed-mcp/eda-extension package
 pnpm --filter @jlceda-typed-mcp/eda-extension package:smoke
 ```
 
-Packaged extensions are written to `packages/eda-extension/build/jlceda-typed-mcp-bridge_v0.1.0.eext` (and `jlceda-typed-mcp-bridge-smoke_v0.1.0.eext` for smoke tests).
+Packaged extensions are written to `packages/eda-extension/build/jlceda-typed-mcp-bridge_v0.1.1.eext` (and `jlceda-typed-mcp-bridge-smoke_v0.1.1.eext` for smoke tests).
 
 ### Prebuilt Release Bundles (No Build Required)
 
-To run without installing `pnpm` or compiling from source, download the prebuilt artifacts from [GitHub Releases](https://github.com/hxl9654/jlceda-typed-mcp-bridge/releases/tag/v0.1.0) (**Node.js `>= 22.12.0`** required):
+To run without installing `pnpm` or compiling from source, download the prebuilt artifacts from [GitHub Releases](https://github.com/hxl9654/jlceda-typed-mcp-bridge/releases/tag/v0.1.1) (**Node.js `>= 22.12.0`** required):
 
-- **MCP server**: `jlceda-typed-mcp-server_v0.1.0.zip` (Windows) or `jlceda-typed-mcp-server_v0.1.0.tar.gz` (Linux / macOS) — symlink-free bundle containing `dist/`, production `node_modules/`, docs, and license files.
-- **`.eext` extension**: `jlceda-typed-mcp-bridge_v0.1.0.eext` (needed only for `--adapter ext`).
+- **MCP server**: `jlceda-typed-mcp-server_v0.1.1.zip` (Windows) or `jlceda-typed-mcp-server_v0.1.1.tar.gz` (Linux / macOS) — symlink-free bundle containing `dist/`, production `node_modules/`, docs, and license files.
+- **`.eext` extension**: `jlceda-typed-mcp-bridge_v0.1.1.eext` (needed only for `--adapter ext`).
 - **Checksums**: `SHA256SUMS.txt`.
 
 ```bash
 # Linux / macOS: verify, extract, and run
 sha256sum -c --ignore-missing SHA256SUMS.txt
-tar -xzf jlceda-typed-mcp-server_v0.1.0.tar.gz
-cd jlceda-typed-mcp-server_v0.1.0
+tar -xzf jlceda-typed-mcp-server_v0.1.1.tar.gz
+cd jlceda-typed-mcp-server_v0.1.1
 node dist/server.js --transport stdio --preset review --cli-mcp-url "http://127.0.0.1:<port>/mcp"
 ```
 
 ```powershell
 # Windows (PowerShell): compare hashes against SHA256SUMS.txt, extract, and run
-Get-FileHash .\jlceda-typed-mcp-server_v0.1.0.zip -Algorithm SHA256
-Expand-Archive .\jlceda-typed-mcp-server_v0.1.0.zip -DestinationPath .\jlceda-typed-mcp-server
-cd .\jlceda-typed-mcp-server\jlceda-typed-mcp-server_v0.1.0
+Get-FileHash .\jlceda-typed-mcp-server_v0.1.1.zip -Algorithm SHA256
+Expand-Archive .\jlceda-typed-mcp-server_v0.1.1.zip -DestinationPath .\jlceda-typed-mcp-server
+cd .\jlceda-typed-mcp-server\jlceda-typed-mcp-server_v0.1.1
 node dist/server.js --transport stdio --preset review --cli-path "C:\Program Files\lceda-pro\lceda-pro.exe"
 ```
 
@@ -107,7 +107,7 @@ For `stdio`-capable MCP clients such as Cursor or VS Code (point `args[0]` to `d
     "jlceda-typed": {
       "command": "node",
       "args": [
-        "C:\\path\\to\\jlceda-typed-mcp-server_v0.1.0\\dist\\server.js",
+        "C:\\path\\to\\jlceda-typed-mcp-server_v0.1.1\\dist\\server.js",
         "--transport", "stdio",
         "--preset", "review",
         "--cli-path", "C:\\Program Files\\lceda-pro\\lceda-pro.exe",
@@ -151,11 +151,13 @@ node packages/mcp-server/dist/server.js \
   --preset review
 ```
 
-Import `jlceda-typed-mcp-bridge_v0.1.0.eext` inside JLCEDA Pro, enable **"Allow external interactions"** (required) and **"Show in header menu"** (recommended; otherwise the menu sits under Advanced). Open **`MCP 桥接 → 设置面板...`** (auto-opens once on first install; `1160×740` two-column panel) to export the embedded server zip (`package:with-server` builds), copy the AI setup prompt / `mcpServers` JSON, save the loopback URL separately from permission presets/switches (default `review`), then click **`连接 AI 助手`** and enter the `>= 16`-char token (kept in memory only). To allow write/high-risk operations, both the server `--preset`/`overrides` and the extension Step 3 switches must permit them. Verified on desktop `4.1.148` and web `https://pro.lceda.cn/editor` in Chrome & Firefox (Edge expected compatible, untested; **Safari is unsupported** because WebKit blocks `https://` → `ws://127.0.0.1` — on macOS use Chrome, Edge, or the desktop client). In browser editions where `sys_FileSystem` is absent, use `eda_export_read` to retrieve Base64/Blob exports.
+> **Desktop quick tip**: If you only use JLCEDA Pro desktop and do not need the in-editor 28-switch panel, use `--adapter cli` directly — **no `.eext` extension and no bridge token required** (AI still sees only typed tools, never raw JS). **The two modes are mutually exclusive**: `--adapter cli` does not start the WebSocket bridge port (default `8765`), so the `.eext` plugin cannot connect while the server is running in CLI mode — switch to `--adapter ext` when using the plugin.
+
+Import `jlceda-typed-mcp-bridge_v0.1.1.eext` inside JLCEDA Pro, enable **"Allow external interactions"** (required) and **"Show in header menu"** (recommended; otherwise the menu sits under Advanced). Open **`MCP 桥接 → 设置面板...`** (auto-opens once on first install; `1160×740` two-column panel) to export the embedded server zip (`package:with-server` builds), copy the AI setup prompt / `mcpServers` JSON, save the loopback URL separately from permission presets/switches (default `review`), then click **`连接 AI 助手`** and enter the `>= 16`-char token (**memory-only by default**). Optionally, on a personal machine, you may explicitly enable **"记住口令"** (3-second risk confirmation modal; if already connected, saves the verified active session token immediately, otherwise defers saving until the next `auth_ok`; stores the token in plaintext under the separate `sys_Storage` key `jlceda-typed-mcp.saved-token` — note that upstream docs do not clarify whether `sys_Storage` syncs to cloud accounts or config exports, and you can delete it anytime via **"清除已保存口令"**) and separately opt in to **"启动时自动连接"** (silent, jittered, multi-instance-safe). Disconnecting keeps a remembered token intact until cleared. To allow write/high-risk operations, both the server `--preset`/`overrides` and the extension Step 3 switches must permit them. Preview APIs (`preview_*`, 41 methods declared in `@jlceda/pro-api-types` but absent from `doc.api@4.1.148`) are gated behind an independent default-off `allowPreview` switch (`--allow-preview` / `"allowPreview": true` on the server AND **"允许预览接口"** in Step 3 of the extension) in addition to their capability switch, returning `preview_disabled` otherwise. Verified on desktop `4.1.148` and web `https://pro.lceda.cn/editor` in Chrome & Firefox (Edge expected compatible, untested; **Safari is unsupported** because WebKit blocks `https://` → `ws://127.0.0.1` — on macOS use Chrome, Edge, or the desktop client). In browser editions where `sys_FileSystem` is absent, use `eda_export_read` to retrieve Base64/Blob exports; on desktop with `host.fs_write_allowlist` and `allowedHostDirs`, `eda_export_save` also supports `action="mkdir"` inside the allowlist.
 
 By default the loopback WebSocket bridge accepts missing `Origin`, loopback `http:`/`https:` origins, and the exact verified desktop editor origin `https://pro.lceda.cn` (while the HTTP MCP server stays strictly loopback-only). Override `adapter.extAllowedOrigins` in your config file to replace this list — e.g. `[]` for loopback/missing `Origin` only, or `["https://pro.easyeda.com"]` for EasyEDA Pro international editions.
 
-All 29 domain-scoped top-level tools maintain a strict `1 tool = 1 capability` mapping (`review`: 7 tools, `standard`: 15 tools, all enabled: 29 tools) covering 250+ JLCEDA Pro `4.1.148` methods.
+All 29 domain-scoped top-level tools maintain a strict `1 tool = 1 capability` mapping (`review`: 7 tools, `standard`: 15 tools, all enabled: 29 tools) covering **546** non-preview JLCEDA Pro `4.1.148` methods plus **41** independently gated `preview_*` methods (**587** total).
 
 ---
 

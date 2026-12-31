@@ -319,12 +319,18 @@ export interface CapabilityState {
   readonly preset: PresetName;
   readonly adapterMode: AdapterMode;
   readonly flags: Readonly<Record<CapabilityId, boolean>>;
+  readonly allowPreview: boolean;
+}
+
+export interface ResolveCapabilitiesOptions {
+  readonly allowPreview?: boolean;
 }
 
 export function resolveCapabilities(
   preset: PresetName = "standard",
   overrides: CapabilityOverrides = {},
   adapterMode: AdapterMode = "cli",
+  options: ResolveCapabilitiesOptions = {},
 ): CapabilityState {
   if (!Object.hasOwn(PRESET_ENABLED_CAPABILITIES, preset)) {
     throw new Error(`Unknown preset name: ${String(preset)}`);
@@ -361,7 +367,12 @@ export function resolveCapabilities(
     preset,
     adapterMode,
     flags: Object.freeze(flags),
+    allowPreview: options.allowPreview === true,
   });
+}
+
+export function isPreviewEnabled(state: CapabilityState): boolean {
+  return state.allowPreview === true;
 }
 
 export function isCapabilityEnabled(state: CapabilityState, id: CapabilityId): boolean {

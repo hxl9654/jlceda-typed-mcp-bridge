@@ -3,6 +3,9 @@ import {
   DENIED_WRITE_EXTENSIONS,
   SENSITIVE_PARENT_DIRS,
 } from "@jlceda-typed-mcp/core";
+import { EXTRA_EDA_STUBS } from "./stubs-extra.js";
+import { PREVIEW_EDA_STUBS } from "./stubs-preview.js";
+import { blobCall, directCall, polygonCall } from "./stubs-helpers.js";
 
 /**
  * Frozen static JS call stubs for typed tools.
@@ -13,42 +16,6 @@ import {
  *   `eda.<namespace>.<method>` target verified against `packages/core/data/eda-api-catalog.json`
  *   (or `SUPPLEMENTAL_VERIFIED_METHODS` in `packages/core/src/catalog-engine.ts`).
  */
-
-const BLOB_TO_BASE64_HELPER =
-  `async function __toB64(blob) {` +
-  ` if (!blob || typeof blob.arrayBuffer !== "function") return blob;` +
-  ` const __max = 10 * 1024 * 1024;` +
-  ` if (typeof blob.size === "number" && blob.size > __max) throw new Error("Blob size exceeds 10 MiB limit");` +
-  ` const bytes = new Uint8Array(await blob.arrayBuffer());` +
-  ` if (bytes.byteLength > __max) throw new Error("Blob size exceeds 10 MiB limit");` +
-  ` let bin = "";` +
-  ` const chunk = 0x8000;` +
-  ` for (let i = 0; i < bytes.length; i += chunk) {` +
-  `   bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));` +
-  ` }` +
-  ` return { name: typeof blob.name === "string" ? blob.name : undefined, mimeType: blob.type || "application/octet-stream", size: bytes.length, base64: btoa(bin) };` +
-  `}`;
-
-function directCall(expr: string): string {
-  return `const __params = Array.isArray(__CLI__.args?.params) ? __CLI__.args.params : []; return await ${expr}(...__params);`;
-}
-
-function blobCall(expr: string): string {
-  return `${BLOB_TO_BASE64_HELPER} const __params = Array.isArray(__CLI__.args?.params) ? __CLI__.args.params : []; return await __toB64(await ${expr}(...__params));`;
-}
-
-function polygonCall(expr: string, polyIndex: number): string {
-  return (
-    `const __params = Array.isArray(__CLI__.args?.params) ? __CLI__.args.params.slice() : [];` +
-    ` const __raw = __params[${polyIndex}];` +
-    ` if (Array.isArray(__raw) && eda.pcb_MathPolygon && typeof eda.pcb_MathPolygon.createPolygon === "function") {` +
-    `   __params[${polyIndex}] = eda.pcb_MathPolygon.createPolygon(__raw);` +
-    ` } else if (__raw && typeof __raw === "object" && !Array.isArray(__raw) && typeof __raw.getSource !== "function" && Array.isArray(__raw.polygon) && eda.pcb_MathPolygon && typeof eda.pcb_MathPolygon.createPolygon === "function") {` +
-    `   __params[${polyIndex}] = eda.pcb_MathPolygon.createPolygon(__raw.polygon);` +
-    ` }` +
-    ` return await ${expr}(...__params);`
-  );
-}
 
 const DENIED_EXT_JSON = JSON.stringify([...DENIED_WRITE_EXTENSIONS]);
 const DENIED_BASE_JSON = JSON.stringify([...DENIED_WRITE_BASENAMES]);
@@ -63,16 +30,17 @@ const SAVE_FILE_STUB =
   `const __deniedExt = new Set(${DENIED_EXT_JSON});` +
   `const __deniedBase = new Set(${DENIED_BASE_JSON});` +
   `const __sensitiveDirs = new Set(${SENSITIVE_DIRS_JSON});` +
-  `if (typeof __a.directory !== "string" || !__a.directory || __ctrlRe.test(__a.directory)) throw new Error("Invalid directory");` +
+  `if (typeof __a.directory !== "string" || !__a.directory || __a.directory.length > 1025 || __a.directory.replace(/\\/$/, "").length > 1024 || __ctrlRe.test(__a.directory)) throw new Error("Invalid directory");` +
   `if (/^(?:\\\\\\\\|\\/\\/|\\\\\\/|\\/\\\\)/.test(__a.directory)) throw new Error("Invalid directory");` +
   `if (/^[A-Za-z]:[^\\\\/]/.test(__a.directory)) throw new Error("Invalid directory");` +
   `if (!(/^[A-Za-z]:[\\\\/]/.test(__a.directory) || __a.directory.startsWith("/"))) throw new Error("Invalid directory");` +
   `const __dirCheck = /^[A-Za-z]:/.test(__a.directory) ? __a.directory.slice(2) : __a.directory;` +
   `if (__dirCheck.includes(":") || __dirCheck.includes("~") || /[*?<>|"]/.test(__dirCheck) || /(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$)/.test(__a.directory)) throw new Error("Invalid directory");` +
-  `const __dirSegs = __dirCheck.replace(/\\\\/g, "/").split("/").filter((s) => s.length > 0);` +
+  `const __dirSegs = __dirCheck.replace(/\\\\/g, "/").split("/").filter((s) => s.length > 0 && s !== ".");` +
+  `if (__dirSegs.length === 0) throw new Error("Invalid directory");` +
   `for (let i = 0; i < __dirSegs.length; i++) {` +
   `  const __s = __dirSegs[i];` +
-  `  if (/[. ]$/.test(__s) && __s !== "." && __s !== "..") throw new Error("Invalid directory");` +
+  `  if (/[. ]$/.test(__s)) throw new Error("Invalid directory");` +
   `  if (__reservedRe.test(__s) || __sensitiveDirs.has(__s.toLowerCase())) throw new Error("Invalid directory");` +
   `}` +
   `if (typeof __a.fileName !== "string" || !__a.fileName || __ctrlRe.test(__a.fileName)) throw new Error("Invalid fileName");` +
@@ -228,9 +196,7 @@ export const STATIC_EDA_STUBS: Readonly<Record<string, string>> = Object.freeze(
   "sch_PrimitivePolygon.create": directCall("eda.sch_PrimitivePolygon.create"),
   "sch_PrimitivePolygon.modify": directCall("eda.sch_PrimitivePolygon.modify"),
   "sch_PrimitivePolygon.delete": directCall("eda.sch_PrimitivePolygon.delete"),
-  "sch_PrimitiveAttribute.create": directCall("eda.sch_PrimitiveAttribute.create"),
   "sch_PrimitiveAttribute.modify": directCall("eda.sch_PrimitiveAttribute.modify"),
-  "sch_PrimitiveAttribute.delete": directCall("eda.sch_PrimitiveAttribute.delete"),
   "sch_PrimitiveBus.create": directCall("eda.sch_PrimitiveBus.create"),
   "sch_PrimitiveBus.modify": directCall("eda.sch_PrimitiveBus.modify"),
   "sch_PrimitiveBus.delete": directCall("eda.sch_PrimitiveBus.delete"),
@@ -243,6 +209,9 @@ export const STATIC_EDA_STUBS: Readonly<Record<string, string>> = Object.freeze(
   "sch_PrimitiveComponent.delete": directCall("eda.sch_PrimitiveComponent.delete"),
 
   // Domain 2 — design.pcb_edit
+  "pcb_PrimitiveComponent.create": directCall("eda.pcb_PrimitiveComponent.create"),
+  "pcb_PrimitiveComponent.modify": directCall("eda.pcb_PrimitiveComponent.modify"),
+  "pcb_PrimitiveComponent.delete": directCall("eda.pcb_PrimitiveComponent.delete"),
   "pcb_PrimitiveLine.create": directCall("eda.pcb_PrimitiveLine.create"),
   "pcb_PrimitiveLine.modify": directCall("eda.pcb_PrimitiveLine.modify"),
   "pcb_PrimitiveLine.delete": directCall("eda.pcb_PrimitiveLine.delete"),
@@ -404,12 +373,35 @@ export const STATIC_EDA_STUBS: Readonly<Record<string, string>> = Object.freeze(
   "sys_FileSystem.getLibrariesPaths": directCall("eda.sys_FileSystem.getLibrariesPaths"),
   "sys_FileSystem.getProjectsPaths": directCall("eda.sys_FileSystem.getProjectsPaths"),
   "sys_FileSystem.saveFileToFileSystem": SAVE_FILE_STUB,
+  "sys_FileSystem.createDirectoryInFileSystem":
+    `const __params = Array.isArray(__CLI__.args?.params) ? __CLI__.args.params : [];` +
+    `const __dir = __params[0];` +
+    `const __ctrlRe = /[\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u061c\\u200b-\\u200f\\u202a-\\u202e\\u2060\\u2066-\\u2069\\ufeff]/;` +
+    `const __reservedRe = /^(?:CON|PRN|AUX|NUL|CONIN\\$|CONOUT\\$|CLOCK\\$|COM[0-9\\u00b9\\u00b2\\u00b3]|LPT[0-9\\u00b9\\u00b2\\u00b3]) *(?:\\..*)?$/i;` +
+    `const __sensitiveDirs = new Set(${SENSITIVE_DIRS_JSON});` +
+    `if (typeof __dir !== "string" || !__dir || __dir.length > 1025 || __dir.replace(/\\/$/, "").length > 1024 || __ctrlRe.test(__dir)) throw new Error("Invalid directory");` +
+    `if (/^(?:\\\\\\\\|\\/\\/|\\\\\\/|\\/\\\\)/.test(__dir) || /^[A-Za-z]:[^\\\\/]/.test(__dir)) throw new Error("Invalid directory");` +
+    `if (!(/^[A-Za-z]:[\\\\/]/.test(__dir) || __dir.startsWith("/"))) throw new Error("Invalid directory");` +
+    `const __dirCheck = /^[A-Za-z]:/.test(__dir) ? __dir.slice(2) : __dir;` +
+    `if (__dirCheck.includes(":") || __dirCheck.includes("~") || /[*?<>|"]/.test(__dirCheck) || /(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$)/.test(__dir)) throw new Error("Invalid directory");` +
+    `const __dirSegs = __dirCheck.replace(/\\\\/g, "/").split("/").filter((s) => s.length > 0 && s !== ".");` +
+    `if (__dirSegs.length === 0) throw new Error("Invalid directory");` +
+    `for (let i = 0; i < __dirSegs.length; i++) {` +
+    `  const __s = __dirSegs[i];` +
+    `  if (/[. ]$/.test(__s)) throw new Error("Invalid directory");` +
+    `  if (__reservedRe.test(__s) || __sensitiveDirs.has(__s.toLowerCase())) throw new Error("Invalid directory");` +
+    `}` +
+    `const __normDir = __dir.replace(/\\\\/g, "/").replace(/\\/+$/, "") + "/";` +
+    `return await eda.sys_FileSystem.createDirectoryInFileSystem(__normDir);`,
   "sys_Environment.getUserInfo": directCall("eda.sys_Environment.getUserInfo"),
   "sys_Log.clear": directCall("eda.sys_Log.clear"),
 
   // Domain 6 — ui.dialogs
   "sys_ToastMessage.showMessage": directCall("eda.sys_ToastMessage.showMessage"),
   "sys_MessageBox.showInformationMessage": directCall("eda.sys_MessageBox.showInformationMessage"),
+
+  ...EXTRA_EDA_STUBS,
+  ...PREVIEW_EDA_STUBS,
 });
 
 export function getStaticEdaStub(namespace: string, method: string): string | undefined {

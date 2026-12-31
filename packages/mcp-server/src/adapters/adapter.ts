@@ -16,6 +16,7 @@ export interface AdapterFailure {
   readonly ok: false;
   readonly code:
     | "capability_disabled"
+    | "preview_disabled"
     | "cli_only_in_ext_mode"
     | "unknown_surface"
     | "session_not_user"

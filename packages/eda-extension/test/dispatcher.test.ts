@@ -1,13 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
 import { lookupEdaMethodCapability } from "@jlceda-typed-mcp/core";
+import { PREVIEW_EDA_STUBS } from "../../mcp-server/src/adapters/stubs-preview.js";
 import { STATIC_EDA_STUBS } from "../../mcp-server/src/adapters/stubs.js";
+import { PREVIEW_EXTENSION_HANDLERS } from "../src/dispatcher-preview.js";
 import { EXTENSION_METHOD_HANDLERS, InEditorDispatcher, type EdaLike } from "../src/dispatcher.js";
 
 describe("InEditorDispatcher parity & security", () => {
-  it("matches STATIC_EDA_STUBS key-for-key and references only valid 4.1.148 catalog methods", () => {
+  it("matches STATIC_EDA_STUBS and PREVIEW_EDA_STUBS key-for-key and references only valid catalog/preview methods", () => {
     const extKeys = Object.keys(EXTENSION_METHOD_HANDLERS).sort();
     const stubKeys = Object.keys(STATIC_EDA_STUBS).sort();
     expect(extKeys).toEqual(stubKeys);
+    expect(Object.keys(PREVIEW_EXTENSION_HANDLERS).sort()).toEqual(Object.keys(PREVIEW_EDA_STUBS).sort());
 
     for (const key of extKeys) {
       const [ns, method] = key.split(".") as [string, string];
@@ -61,9 +64,9 @@ describe("InEditorDispatcher parity & security", () => {
     }
     // Non-critical capability without a registered handler must NOT nudge Step 3
     const noHandlerDeny = await review.dispatch({
-      namespace: "sys_FileSystem",
-      method: "createDirectoryInFileSystem",
-      args: { params: ["C:/exports/demo"] },
+      namespace: "pcb_MathPolygon",
+      method: "calculateArea",
+      args: { params: [] },
     });
     expect(noHandlerDeny.ok).toBe(false);
     if (!noHandlerDeny.ok) {
@@ -261,6 +264,400 @@ describe("InEditorDispatcher parity & security", () => {
       await standard.dispatch({ namespace: "dmt_Project", method: "openProject", args: { params: ["proj-1"] } }),
     ).toEqual({ ok: true, data: true });
     expect(openedId).toBe("proj-1");
+  });
+
+  it("routes pcb_PrimitiveComponent create/modify/delete under standard and denies them under review", async () => {
+    const seen: Array<{ op: string; args: unknown[] }> = [];
+    const fakeEda: EdaLike = {
+      pcb_PrimitiveComponent: {
+        create: async (...args: unknown[]) => {
+          seen.push({ op: "create", args });
+          return { primitiveId: "cmp-1" };
+        },
+        modify: async (...args: unknown[]) => {
+          seen.push({ op: "modify", args });
+          return { primitiveId: "cmp-1" };
+        },
+        delete: async (...args: unknown[]) => {
+          seen.push({ op: "delete", args });
+          return true;
+        },
+      },
+    };
+
+    const review = new InEditorDispatcher({ eda: fakeEda, preset: "review" });
+    for (const method of ["create", "modify", "delete"]) {
+      expect(
+        await review.dispatch({ namespace: "pcb_PrimitiveComponent", method, args: { params: [] } }),
+      ).toMatchObject({ ok: false, error: { code: "capability_disabled", capability: "design.pcb_edit" } });
+    }
+    expect(seen).toHaveLength(0);
+
+    const standard = new InEditorDispatcher({ eda: fakeEda, preset: "standard" });
+    expect(
+      await standard.dispatch({
+        namespace: "pcb_PrimitiveComponent",
+        method: "create",
+        args: { params: [{ libraryUuid: "lib-1", uuid: "dev-1" }, 1, 100, 200, 90, false] },
+      }),
+    ).toEqual({ ok: true, data: { primitiveId: "cmp-1" } });
+    expect(
+      await standard.dispatch({
+        namespace: "pcb_PrimitiveComponent",
+        method: "modify",
+        args: { params: ["cmp-1", { x: 150, y: 250, rotation: 180 }] },
+      }),
+    ).toEqual({ ok: true, data: { primitiveId: "cmp-1" } });
+    expect(
+      await standard.dispatch({
+        namespace: "pcb_PrimitiveComponent",
+        method: "delete",
+        args: { params: ["cmp-1"] },
+      }),
+    ).toEqual({ ok: true, data: true });
+    expect(seen).toEqual([
+      { op: "create", args: [{ libraryUuid: "lib-1", uuid: "dev-1" }, 1, 100, 200, 90, false] },
+      { op: "modify", args: ["cmp-1", { x: 150, y: 250, rotation: 180 }] },
+      { op: "delete", args: ["cmp-1"] },
+    ]);
+  });
+
+  it("hydrates polygon arg index 2 for pcb_PrimitivePour/Image and serializes Blob inside sch_Document.renderRegion", async () => {
+    const seen: Record<string, unknown> = {};
+    const fakeEda: EdaLike = {
+      pcb_MathPolygon: {
+        createPolygon: (arr: unknown[]) => ({ __poly: arr, getSource: () => arr }),
+      },
+      pcb_PrimitivePour: {
+        create: async (_net: string, _layer: number, poly: unknown) => {
+          seen.pour = poly;
+          return { primitiveId: "pour-1" };
+        },
+      },
+      pcb_PrimitiveImage: {
+        create: async (_x: number, _y: number, poly: unknown) => {
+          seen.image = poly;
+          return { primitiveId: "img-1" };
+        },
+      },
+      sch_Document: {
+        renderRegion: async (opts: { fail?: boolean }) =>
+          opts.fail
+            ? { ok: false, error: { code: "BAD_REGION", message: "bad" } }
+            : { ok: true, value: new Blob(["SVG"], { type: "image/svg+xml" }) },
+      },
+    };
+
+    const disp = new InEditorDispatcher({ eda: fakeEda, preset: "standard" });
+    expect(
+      await disp.dispatch({
+        namespace: "pcb_PrimitivePour",
+        method: "create",
+        args: { params: ["GND", 1, [0, 0, "L", 10, 0, 10, 10, 0, 0]] },
+      }),
+    ).toEqual({ ok: true, data: { primitiveId: "pour-1" } });
+    expect(
+      await disp.dispatch({
+        namespace: "pcb_PrimitiveImage",
+        method: "create",
+        args: { params: [0, 0, ["R", 0, 0, 20, 20, 0, 0], 1] },
+      }),
+    ).toEqual({ ok: true, data: { primitiveId: "img-1" } });
+    expect(typeof (seen.pour as { getSource?: unknown }).getSource).toBe("function");
+    expect(typeof (seen.image as { getSource?: unknown }).getSource).toBe("function");
+
+    const okRender = await disp.dispatch({
+      namespace: "sch_Document",
+      method: "renderRegion",
+      args: { params: [{ fail: false }] },
+    });
+    expect(okRender.ok).toBe(true);
+    if (okRender.ok) {
+      const wrapped = okRender.data as { ok: true; value: { mimeType: string; size: number; base64: string } };
+      expect(wrapped.ok).toBe(true);
+      expect(wrapped.value.mimeType).toBe("image/svg+xml");
+      expect(Buffer.from(wrapped.value.base64, "base64").toString("utf8")).toBe("SVG");
+    }
+
+    expect(
+      await disp.dispatch({
+        namespace: "sch_Document",
+        method: "renderRegion",
+        args: { params: [{ fail: true }] },
+      }),
+    ).toEqual({ ok: true, data: { ok: false, error: { code: "BAD_REGION", message: "bad" } } });
+  });
+
+  it("guards sys_FileSystem.createDirectoryInFileSystem against unsafe paths and normalizes allowed calls", async () => {
+    let createdPath: string | undefined;
+    const fakeEda: EdaLike = {
+      sys_Environment: { isWeb: () => false },
+      sys_FileSystem: {
+        createDirectoryInFileSystem: async (dir: string) => {
+          createdPath = dir;
+          return true;
+        },
+        saveFileToFileSystem: async () => true,
+        readFileFromFileSystem: async () => new Blob(["x"]),
+      },
+    };
+    const disp = new InEditorDispatcher({
+      eda: fakeEda,
+      preset: "standard",
+      overrides: { "host.fs_write_allowlist": true, "host.fs_read_allowlist": true },
+    });
+    expect(
+      await disp.dispatch({
+        namespace: "sys_FileSystem",
+        method: "createDirectoryInFileSystem",
+        args: { params: ["C:/exports/.ssh/sub"] },
+      }),
+    ).toMatchObject({ ok: false, error: { code: "path_denied" } });
+    expect(createdPath).toBeUndefined();
+
+    expect(
+      await disp.dispatch({
+        namespace: "sys_FileSystem",
+        method: "createDirectoryInFileSystem",
+        args: { params: ["C:/exports/gerber", "ignored-extra"] },
+      }),
+    ).toEqual({ ok: true, data: true });
+    expect(createdPath).toBe("C:/exports/gerber/");
+
+    const dir1024 = `C:/${"a".repeat(1021)}`;
+    const dir1025NoSlash = `C:/${"a".repeat(1022)}`;
+    expect(dir1024.length).toBe(1024);
+    expect(dir1025NoSlash.length).toBe(1025);
+    for (const badDir of [
+      "/",
+      "/.",
+      "C:/",
+      "C:/.",
+      "C:/./",
+      "C:\\",
+      "relative/sub",
+      "C:/exports/../escape",
+      "\\\\evil\\share\\sub",
+      "C:/a:ads",
+      dir1025NoSlash,
+      `${dir1024}//`,
+    ]) {
+      expect(
+        await disp.dispatch({
+          namespace: "sys_FileSystem",
+          method: "createDirectoryInFileSystem",
+          args: { params: [badDir] },
+        }),
+        badDir,
+      ).toMatchObject({ ok: false, error: { code: "path_denied" } });
+    }
+    expect(
+      await disp.dispatch({
+        namespace: "sys_FileSystem",
+        method: "createDirectoryInFileSystem",
+        args: { params: [123] },
+      }),
+    ).toMatchObject({ ok: false, error: { code: "execution_error" } });
+    // 1024-char path (with or without single trailing slash) is accepted
+    expect(
+      await disp.dispatch({
+        namespace: "sys_FileSystem",
+        method: "createDirectoryInFileSystem",
+        args: { params: [`${dir1024}/`] },
+      }),
+    ).toEqual({ ok: true, data: true });
+    // saveFileToFileSystem also blocks overlong and dot-only bare roots
+    for (const badSaveDir of ["/", "/.", "C:/", "C:\\", "C:/.", "C:/./", dir1025NoSlash, `${dir1024}//`]) {
+      expect(
+        await disp.dispatch({
+          namespace: "sys_FileSystem",
+          method: "saveFileToFileSystem",
+          args: { directory: badSaveDir, fileName: "ok.csv", contentText: "1" },
+        }),
+        badSaveDir,
+      ).toMatchObject({ ok: false, error: { code: "path_denied" } });
+    }
+    // Trailing /. must NOT bypass dotfile/authorized_keys read guard
+    for (const sneaked of ["C:/allowed/.env/.", "C:/allowed/authorized_keys/./."]) {
+      expect(
+        await disp.dispatch({
+          namespace: "sys_FileSystem",
+          method: "readFileFromFileSystem",
+          args: { params: [sneaked] },
+        }),
+        sneaked,
+      ).toMatchObject({ ok: false, error: { code: "path_denied" } });
+    }
+  });
+
+  it("uses createComplexPolygon for pcb_PrimitiveImage.create, enforces virtualOpenProject cPath + fs_read_allowlist, and handles preview PDF blob", async () => {
+    let usedComplex = false;
+    let usedSimple = false;
+    let openedArgs: unknown[] | undefined;
+    const fakeEda: EdaLike = {
+      pcb_MathPolygon: {
+        createComplexPolygon: (arr: unknown[]) => {
+          usedComplex = true;
+          return { __complex: arr, getSource: () => arr };
+        },
+        createPolygon: (arr: unknown[]) => {
+          usedSimple = true;
+          return { __poly: arr, getSource: () => arr };
+        },
+      },
+      pcb_PrimitiveImage: {
+        create: async (_x: number, _y: number, poly: unknown) => poly,
+      },
+      dmt_SourceProject: {
+        virtualOpenProject: async (...args: unknown[]) => {
+          openedArgs = args;
+          return { ok: true };
+        },
+      },
+      pnl_ManufactureData: {
+        getPdfFile: async () => new Blob(["%PDF-1.7"], { type: "application/pdf" }),
+      },
+    };
+    const dispNoRead = new InEditorDispatcher({ eda: fakeEda, preset: "standard", allowPreview: true });
+    expect(
+      await dispNoRead.dispatch({
+        namespace: "dmt_SourceProject",
+        method: "virtualOpenProject",
+        args: { params: [{ cPath: "C:/projects/demo.epro2" }] },
+      }),
+    ).toMatchObject({ ok: false, error: { code: "capability_disabled", capability: "host.fs_read_allowlist" } });
+
+    const disp = new InEditorDispatcher({
+      eda: fakeEda,
+      preset: "standard",
+      overrides: { "host.fs_read_allowlist": true },
+      allowPreview: true,
+    });
+    const imgRes = await disp.dispatch({
+      namespace: "pcb_PrimitiveImage",
+      method: "create",
+      args: { params: [0, 0, [[0, 0, "L", 10, 0, 10, 10, 0, 0], [2, 2, "L", 4, 2, 4, 4, 2, 2]], 1] },
+    });
+    expect(imgRes.ok).toBe(true);
+    expect(usedComplex).toBe(true);
+    expect(usedSimple).toBe(false);
+
+    // { polygon: [...] } wrapper also goes through createComplexPolygon
+    usedComplex = false;
+    await disp.dispatch({
+      namespace: "pcb_PrimitiveImage",
+      method: "create",
+      args: { params: [0, 0, { polygon: [0, 0, "L", 10, 0, 10, 10, 0, 0] }, 1] },
+    });
+    expect(usedComplex).toBe(true);
+
+    // Without createComplexPolygon, multi-ring arrays must NOT fall back to createPolygon
+    const noComplexEda: EdaLike = {
+      pcb_MathPolygon: {
+        createPolygon: (arr: unknown[]) => {
+          usedSimple = true;
+          return { __poly: arr };
+        },
+      },
+      pcb_PrimitiveImage: { create: async (_x: number, _y: number, poly: unknown) => poly },
+    };
+    const noComplexDisp = new InEditorDispatcher({ eda: noComplexEda, preset: "standard" });
+    usedSimple = false;
+    await noComplexDisp.dispatch({
+      namespace: "pcb_PrimitiveImage",
+      method: "create",
+      args: { params: [0, 0, [[0, 0, "L", 10, 0], [2, 2, "L", 4, 2]], 1] },
+    });
+    expect(usedSimple).toBe(false);
+    await noComplexDisp.dispatch({
+      namespace: "pcb_PrimitiveImage",
+      method: "create",
+      args: { params: [0, 0, { polygon: [[0, 0, "L", 10, 0], [2, 2, "L", 4, 2]] }, 1] },
+    });
+    expect(usedSimple).toBe(false);
+
+    for (const badCPath of [
+      "",
+      "../escape",
+      "C:/proj/.ssh",
+      "C:/proj/.env",
+      "C:/proj/.env/.",
+      "C:/proj/authorized_keys",
+      "C:/proj/authorized_keys/./.",
+      "C:/",
+      "C:/.",
+      "/.",
+      "/",
+      "\\\\evil\\share\\a.epro2",
+      "C:/a:ads",
+      "C:/proj/bad.",
+      "C:/proj/CON",
+      `C:/${"x".repeat(1030)}`,
+      123,
+    ]) {
+      const badOpen = await disp.dispatch({
+        namespace: "dmt_SourceProject",
+        method: "virtualOpenProject",
+        args: { params: [{ cPath: badCPath }] },
+      });
+      expect(badOpen.ok, String(badCPath)).toBe(false);
+    }
+    expect(openedArgs).toBeUndefined();
+    expect(
+      await disp.dispatch({
+        namespace: "dmt_SourceProject",
+        method: "virtualOpenProject",
+        args: { params: [{ cPath: "C:/projects/demo.epro2" }] },
+      }),
+    ).toEqual({ ok: true, data: { ok: true } });
+
+    const pdfRes = await disp.dispatch({
+      namespace: "pnl_ManufactureData",
+      method: "getPdfFile",
+      args: { params: [] },
+    });
+    expect(pdfRes.ok).toBe(true);
+    if (pdfRes.ok) {
+      const blobPayload = pdfRes.data as { mimeType: string; base64: string };
+      expect(blobPayload.mimeType).toBe("application/pdf");
+      expect(Buffer.from(blobPayload.base64, "base64").toString("utf8")).toBe("%PDF-1.7");
+    }
+  });
+
+  it("requires BOTH allowPreview AND owning capability for preview APIs in-editor", async () => {
+    const fakeEda: EdaLike = {
+      sch_Net: { getAllNets: async () => [{ name: "GND" }] },
+      sch_PrimitiveGenericPort: { create: async () => ({ id: "p1" }) },
+    };
+
+    const defaultReview = new InEditorDispatcher({ eda: fakeEda, preset: "review" });
+    const prevDeny = await defaultReview.dispatch({ namespace: "sch_Net", method: "getAllNets", args: { params: [] } });
+    expect(prevDeny).toMatchObject({ ok: false, error: { code: "preview_disabled", capability: "design.read" } });
+    if (!prevDeny.ok) {
+      expect(prevDeny.error.message).toContain("In-editor extension policy denied");
+      expect(prevDeny.error.message).toContain("already passed server policy");
+      expect(prevDeny.error.message).toContain("允许预览接口");
+      expect(prevDeny.error.message).toContain('"design.read" is already enabled in the extension');
+      expect(prevDeny.error.message).not.toContain('AND "design.read"');
+    }
+    const prevBothDeny = await defaultReview.dispatch({
+      namespace: "sch_PrimitiveGenericPort",
+      method: "create",
+      args: { params: [] },
+    });
+    expect(prevBothDeny).toMatchObject({ ok: false, error: { code: "preview_disabled", capability: "design.sch_edit" } });
+    if (!prevBothDeny.ok) {
+      expect(prevBothDeny.error.message).toContain("允许预览接口");
+      expect(prevBothDeny.error.message).toContain('AND "design.sch_edit"');
+    }
+
+    const previewReview = new InEditorDispatcher({ eda: fakeEda, preset: "review", allowPreview: true });
+    expect(
+      await previewReview.dispatch({ namespace: "sch_Net", method: "getAllNets", args: { params: [] } }),
+    ).toEqual({ ok: true, data: [{ name: "GND" }] });
+    expect(
+      await previewReview.dispatch({ namespace: "sch_PrimitiveGenericPort", method: "create", args: { params: [] } }),
+    ).toMatchObject({ ok: false, error: { code: "capability_disabled", capability: "design.sch_edit" } });
   });
 
   it("hydrates plain polygon arrays via pcb_MathPolygon.createPolygon for fill, polyline, and region", async () => {

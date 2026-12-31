@@ -1,6 +1,6 @@
 {
   "name": "@jlceda-typed-mcp/eda-extension",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Marketplace-ready .eext extension bridge enforcing the unified 28-switch capability table inside JLCEDA Pro / EasyEDA Pro",
   "license": "LicenseRef-MITNC-1.0 OR AGPL-3.0-or-later",
   "type": "module",

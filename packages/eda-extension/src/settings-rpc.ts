@@ -1,7 +1,11 @@
 import { CAPABILITY_IDS, CAPABILITY_REGISTRY, type PresetName } from "@jlceda-typed-mcp/core/browser";
 import {
+  buildConfigPreservingFlags,
   canonicalOverridesKey,
+  clearSavedToken,
+  hasSavedToken,
   persistConfig,
+  persistSavedToken,
   readConfig,
   runSerializedConfigWrite,
   validateOverridesInput,
@@ -23,6 +27,7 @@ import {
   notify,
   probeExternalInteraction,
   sanitizeDisplayToken,
+  validateAuthToken,
 } from "./runtime.js";
 
 export interface SettingsLiveSnapshot {
@@ -31,14 +36,21 @@ export interface SettingsLiveSnapshot {
   activePreset: PresetName | undefined;
   activeOverridesKey: string | undefined;
   environment: { isWeb: boolean; hasFileSystem: boolean; editorVersion?: string } | undefined;
+  lastConnectError: string | undefined;
 }
 
 export interface SettingsRpcDeps {
   ensureCtrlSubscribed: (edaObj: EdaLike, forceResubscribe?: boolean) => void;
   getLiveSnapshot: () => SettingsLiveSnapshot;
+  getHasMemoryToken: () => boolean;
+  getSessionTokenForPersistence: () => string | undefined;
+  clearMemoryTokenIfIdle: () => void;
   applyConfigReconfigure: (edaObj: EdaLike, next: { bridgeUrl: string; preset: PresetName; overridesKey: string }) => void;
   broadcastClearDenials: (edaObj: EdaLike) => void;
-  connectBridgeInternal: (tokenOverride?: string) => Promise<{ ok: boolean; error?: string }>;
+  connectBridgeInternal: (
+    tokenOverride?: string,
+    options?: { silent?: boolean },
+  ) => Promise<{ ok: boolean; error?: string }>;
   disconnectBridge: () => void;
   configureBridge: () => Promise<void>;
 }
@@ -68,6 +80,12 @@ function buildSettingsState(edaObj: EdaLike, deps: SettingsRpcDeps): Record<stri
     activePreset: live.isConnected ? (live.activePreset ?? null) : null,
     overrides: cfg.overrides ?? {},
     notifyOnDeny: cfg.notifyOnDeny !== false,
+    allowPreview: cfg.allowPreview === true,
+    rememberToken: cfg.rememberToken === true,
+    autoConnect: cfg.rememberToken === true && cfg.autoConnect === true,
+    hasSavedToken: hasSavedToken(edaObj),
+    hasMemoryToken: deps.getHasMemoryToken(),
+    lastConnectError: live.lastConnectError ?? null,
     recentDenials: getRecentDenials(),
     environment: env ?? null,
     capabilities: CAPABILITY_IDS.map((id) => {
@@ -114,15 +132,10 @@ function ensureSettingsRpcRegistered(edaObj: EdaLike, deps: SettingsRpcDeps): vo
               };
             }
             const current = readConfig(edaObj);
-            if (!(await persistConfig(edaObj, {
-              bridgeUrl,
-              preset: current.preset,
-              notifyOnDeny: current.notifyOnDeny !== false,
-              ...(current.overrides ? { overrides: current.overrides } : {}),
-            }))) {
+            if (!(await persistConfig(edaObj, buildConfigPreservingFlags(current, { bridgeUrl })))) {
               return { ok: false, error: "保存地址失败，请检查编辑器存储权限。" };
             }
-            const currentOverridesKey = canonicalOverridesKey(current.overrides);
+            const currentOverridesKey = canonicalOverridesKey(current.overrides, current.allowPreview === true);
             deps.applyConfigReconfigure(edaObj, {
               bridgeUrl,
               preset: current.preset,
@@ -139,13 +152,8 @@ function ensureSettingsRpcRegistered(edaObj: EdaLike, deps: SettingsRpcDeps): vo
             const validated = validateOverridesInput(req.overrides, current.overrides);
             if (!validated.ok) return validated;
             const cleanOverrides = validated.value;
-            const nextKey = canonicalOverridesKey(cleanOverrides);
-            if (!(await persistConfig(edaObj, {
-              bridgeUrl: current.bridgeUrl,
-              preset: req.preset,
-              notifyOnDeny: current.notifyOnDeny !== false,
-              ...(cleanOverrides ? { overrides: cleanOverrides } : {}),
-            }))) {
+            const nextKey = canonicalOverridesKey(cleanOverrides, current.allowPreview === true);
+            if (!(await persistConfig(edaObj, buildConfigPreservingFlags(current, { preset: req.preset, overrides: cleanOverrides })))) {
               return { ok: false, error: "保存权限设置失败，请检查编辑器存储权限。" };
             }
             deps.applyConfigReconfigure(edaObj, {
@@ -173,13 +181,11 @@ function ensureSettingsRpcRegistered(edaObj: EdaLike, deps: SettingsRpcDeps): vo
             const cleanOverrides = validated.value;
             const notifyOnDeny =
               typeof req.notifyOnDeny === "boolean" ? req.notifyOnDeny : (current.notifyOnDeny !== false);
-            const nextKey = canonicalOverridesKey(cleanOverrides);
-            if (!(await persistConfig(edaObj, {
-              bridgeUrl,
-              preset: req.preset,
-              notifyOnDeny,
-              ...(cleanOverrides ? { overrides: cleanOverrides } : {}),
-            }))) {
+            const nextKey = canonicalOverridesKey(cleanOverrides, current.allowPreview === true);
+            if (!(await persistConfig(
+              edaObj,
+              buildConfigPreservingFlags(current, { bridgeUrl, preset: req.preset, notifyOnDeny, overrides: cleanOverrides }),
+            ))) {
               return { ok: false, error: "保存配置失败，请检查编辑器存储权限。" };
             }
             deps.applyConfigReconfigure(edaObj, {
@@ -195,15 +201,91 @@ function ensureSettingsRpcRegistered(edaObj: EdaLike, deps: SettingsRpcDeps): vo
               return { ok: false, error: "notifyOnDeny 必须为布尔值。" };
             }
             const current = readConfig(edaObj);
-            if (!(await persistConfig(edaObj, {
-              bridgeUrl: current.bridgeUrl,
-              preset: current.preset,
-              notifyOnDeny: req.notifyOnDeny,
-              ...(current.overrides ? { overrides: current.overrides } : {}),
-            }))) {
+            if (!(await persistConfig(edaObj, buildConfigPreservingFlags(current, { notifyOnDeny: req.notifyOnDeny })))) {
               return { ok: false, error: "保存提示开关失败，请检查编辑器存储权限。" };
             }
             return { ok: true, state: buildSettingsState(edaObj, deps) };
+          });
+        case "set_preview":
+          return runSerializedConfigWrite(async () => {
+            if (typeof req.allowPreview !== "boolean") {
+              return { ok: false, error: "allowPreview 必须为布尔值。" };
+            }
+            const current = readConfig(edaObj);
+            if (!(await persistConfig(edaObj, buildConfigPreservingFlags(current, { allowPreview: req.allowPreview })))) {
+              return { ok: false, error: "保存预览接口开关失败，请检查编辑器存储权限。" };
+            }
+            deps.applyConfigReconfigure(edaObj, {
+              bridgeUrl: current.bridgeUrl,
+              preset: current.preset,
+              overridesKey: canonicalOverridesKey(current.overrides, req.allowPreview),
+            });
+            return { ok: true, state: buildSettingsState(edaObj, deps) };
+          });
+        case "set_token_options":
+          return runSerializedConfigWrite(async () => {
+            if (typeof req.rememberToken !== "boolean") {
+              return { ok: false, error: "rememberToken 必须为布尔值。" };
+            }
+            if (req.autoConnect !== undefined && typeof req.autoConnect !== "boolean") {
+              return { ok: false, error: "autoConnect 必须为布尔值。" };
+            }
+            const current = readConfig(edaObj);
+            if (req.rememberToken && current.rememberToken !== true && req.confirmRisk !== true) {
+              return { ok: false, error: "开启「记住口令」必须先确认风险提示。" };
+            }
+            if (!req.rememberToken) {
+              const cleared = await clearSavedToken(edaObj);
+              if (cleared) deps.clearMemoryTokenIfIdle();
+              const saved = await persistConfig(
+                edaObj,
+                buildConfigPreservingFlags(current, { rememberToken: false, autoConnect: false }),
+              );
+              if (!cleared || !saved) {
+                return { ok: false, error: "关闭记住口令失败，请检查编辑器存储权限。", state: buildSettingsState(edaObj, deps) };
+              }
+              return { ok: true, tokenSavedNow: false, state: buildSettingsState(edaObj, deps) };
+            }
+            const nextAutoConnect = req.autoConnect !== undefined ? req.autoConnect : current.autoConnect === true;
+            const saved = await persistConfig(
+              edaObj,
+              buildConfigPreservingFlags(current, { rememberToken: true, autoConnect: nextAutoConnect }),
+            );
+            if (!saved) {
+              return { ok: false, error: "保存口令选项失败，请检查编辑器存储权限。", state: buildSettingsState(edaObj, deps) };
+            }
+            let tokenSavedNow = false;
+            // Only persist an already-verified active session token; unverified tokens wait for auth_ok.
+            const candidate = deps.getSessionTokenForPersistence();
+            if (candidate && validateAuthToken(candidate) === null) {
+              tokenSavedNow = await persistSavedToken(edaObj, candidate);
+              if (!tokenSavedNow) {
+                const rolledBack = await persistConfig(edaObj, current);
+                return {
+                  ok: false,
+                  error: rolledBack
+                    ? "口令写入编辑器存储失败，请检查存储权限。"
+                    : "口令写入失败且配置回滚失败，请重新检查「记住口令」状态。",
+                  state: buildSettingsState(edaObj, deps),
+                };
+              }
+            }
+            return { ok: true, tokenSavedNow, state: buildSettingsState(edaObj, deps) };
+          });
+        case "clear_saved_token":
+          return runSerializedConfigWrite(async () => {
+            const current = readConfig(edaObj);
+            const cleared = await clearSavedToken(edaObj);
+            if (cleared) deps.clearMemoryTokenIfIdle();
+            const saved = await persistConfig(
+              edaObj,
+              buildConfigPreservingFlags(current, { rememberToken: false, autoConnect: false }),
+            );
+            if (!cleared || !saved) {
+              return { ok: false, error: "清除已保存口令失败，请检查编辑器存储权限。", state: buildSettingsState(edaObj, deps) };
+            }
+            const keptActiveConnection = deps.getLiveSnapshot().isConnected;
+            return { ok: true, keptActiveConnection, state: buildSettingsState(edaObj, deps) };
           });
         case "clear_denials":
           clearDenials();
@@ -212,17 +294,13 @@ function ensureSettingsRpcRegistered(edaObj: EdaLike, deps: SettingsRpcDeps): vo
         case "reset_overrides":
           return runSerializedConfigWrite(async () => {
             const current = readConfig(edaObj);
-            if (!(await persistConfig(edaObj, {
-              bridgeUrl: current.bridgeUrl,
-              preset: current.preset,
-              notifyOnDeny: current.notifyOnDeny !== false,
-            }))) {
+            if (!(await persistConfig(edaObj, buildConfigPreservingFlags(current, { overrides: undefined })))) {
               return { ok: false, error: "重置默认开关失败，请检查编辑器存储权限。" };
             }
             deps.applyConfigReconfigure(edaObj, {
               bridgeUrl: current.bridgeUrl,
               preset: current.preset,
-              overridesKey: "",
+              overridesKey: canonicalOverridesKey(undefined, current.allowPreview === true),
             });
             return { ok: true, state: buildSettingsState(edaObj, deps) };
           });

@@ -74,14 +74,18 @@ describe("eda-extension settings RPC and denials", () => {
     const conn = (await rpc!({ action: "connect", token: secret })) as { ok: boolean; state: unknown };
     expect(conn.ok).toBe(true);
     expect(JSON.stringify(conn.state)).not.toContain(secret);
+    const connSock = fake.sockets[fake.sockets.length - 1]!;
+    connSock.onOpen();
+    await connSock.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
     const st = (await rpc!({ action: "get_state" })) as { ok: boolean; state: unknown };
     expect(JSON.stringify(st.state)).not.toContain(secret);
 
-    // Reset overrides clears stored overrides and disconnects active socket
-    const reset = (await rpc!({ action: "reset_overrides" })) as { ok: boolean; state: { overrides: Record<string, boolean> } };
+    // Reset overrides clears stored overrides and hot-applies permissions without disconnecting
+    const reset = (await rpc!({ action: "reset_overrides" })) as { ok: boolean; state: { overrides: Record<string, boolean>; connected: boolean } };
     expect(reset.ok).toBe(true);
     expect(reset.state.overrides).toEqual({});
-    expect(fake.closed.some((c) => c.reason === "reconfigured")).toBe(true);
+    expect(reset.state.connected).toBe(true);
+    expect(fake.closed.some((c) => c.reason === "reconfigured")).toBe(false);
 
     // Export server bundle gracefully fails when asset is absent, succeeds when present
     expect(await rpc!({ action: "export_server_bundle" })).toMatchObject({ ok: false });
@@ -93,7 +97,7 @@ describe("eda-extension settings RPC and denials", () => {
     };
     expect(await rpc!({ action: "export_server_bundle" })).toMatchObject({
       ok: true,
-      fileName: "jlceda-typed-mcp-server_v0.1.0.zip",
+      fileName: "jlceda-typed-mcp-server_v0.1.1.zip",
       size: 9,
     });
     expect(savedFiles).toHaveLength(1);
@@ -228,17 +232,18 @@ describe("eda-extension settings RPC and denials", () => {
     } as MessageEvent);
     expect(fake.sent.some((m) => JSON.parse(m.raw).id === "after-noop-save")).toBe(true);
 
-    // save_permissions MUST ignore bridgeUrl and preserve overrides when omitted
+    // save_permissions MUST ignore bridgeUrl, preserve overrides when omitted, and hot-apply in-place
     const permKeep = (await rpc({
       action: "save_permissions",
       bridgeUrl: "ws://127.0.0.1:9999/bridge/ws",
       preset: "review",
-    })) as { ok: boolean; state: { configuredUrl: string; configuredPreset: string; overrides: Record<string, boolean> } };
+    })) as { ok: boolean; state: { configuredUrl: string; configuredPreset: string; overrides: Record<string, boolean>; connected: boolean } };
     expect(permKeep.ok).toBe(true);
     expect(permKeep.state.configuredUrl).toBe("ws://127.0.0.1:8777/bridge/ws");
     expect(permKeep.state.configuredPreset).toBe("review");
     expect(permKeep.state.overrides).toEqual({ "design.pcb_delete": true });
-    expect(fake.closed.some((c) => c.reason === "reconfigured")).toBe(true);
+    expect(permKeep.state.connected).toBe(true);
+    expect(fake.closed.some((c) => c.reason === "reconfigured")).toBe(false);
 
     // save_permissions with overrides: null clears overrides
     const permClear = (await rpc({
@@ -293,7 +298,7 @@ describe("eda-extension settings RPC and denials", () => {
     expect(fake.dialogCalls[1]).toMatchObject({ title: "配置权限预设", type: "text", value: "review" });
     expect((fake.storage.get("jlceda-typed-mcp.bridge-config") as { notifyOnDeny: boolean }).notifyOnDeny).toBe(false);
 
-    // save_permissions with overrides: {} clears overrides and disconnects active socket when overrides change
+    // save_permissions with overrides: {} clears overrides and hot-applies in-place (enforces new policy immediately without disconnect)
     await rpc({ action: "save_permissions", preset: "review", overrides: { "design.pcb_edit": true } });
     await connectBridge("ov-change-token-123456");
     const ovSock = fake.sockets[fake.sockets.length - 1]!;
@@ -307,8 +312,57 @@ describe("eda-extension settings RPC and denials", () => {
     })) as { ok: boolean; state: { overrides: Record<string, boolean>; connected: boolean } };
     expect(permEmptyObj.ok).toBe(true);
     expect(permEmptyObj.state.overrides).toEqual({});
-    expect(permEmptyObj.state.connected).toBe(false);
-    expect(fake.closed.length).toBeGreaterThan(closedBeforeOv);
+    expect(permEmptyObj.state.connected).toBe(true);
+    expect(fake.closed.slice(closedBeforeOv).some((c) => c.reason === "reconfigured")).toBe(false);
+    await ovSock.onMessage({
+      data: JSON.stringify({ type: "invoke", id: "after-hot-tighten", namespace: "pcb_Document", method: "save", args: {} }),
+    } as MessageEvent);
+    const tightenedReply = JSON.parse(fake.sent.at(-1)!.raw) as { id: string; ok: boolean; error?: { code: string } };
+    expect(tightenedReply.id).toBe("after-hot-tighten");
+    expect(tightenedReply.ok).toBe(false);
+    expect(tightenedReply.error?.code).toBe("capability_disabled");
+
+    // set_preview hot-applies in-place while connected (no disconnect)
+    fake.eda.sch_Net = { getAllNets: async () => [{ name: "VCC" }] };
+    const closedBeforePrev = fake.closed.length;
+    const prevOn = (await rpc({ action: "set_preview", allowPreview: true })) as { ok: boolean; state: { connected: boolean; allowPreview: boolean } };
+    expect(prevOn.ok).toBe(true);
+    expect(prevOn.state.connected).toBe(true);
+    expect(prevOn.state.allowPreview).toBe(true);
+    expect(fake.closed.slice(closedBeforePrev).some((c) => c.reason === "reconfigured")).toBe(false);
+    await ovSock.onMessage({
+      data: JSON.stringify({ type: "invoke", id: "prev-on-ok", namespace: "sch_Net", method: "getAllNets", args: {} }),
+    } as MessageEvent);
+    expect(JSON.parse(fake.sent.at(-1)!.raw)).toMatchObject({ id: "prev-on-ok", ok: true, data: [{ name: "VCC" }] });
+    await rpc({ action: "set_preview", allowPreview: false });
+    await ovSock.onMessage({
+      data: JSON.stringify({ type: "invoke", id: "prev-off-deny", namespace: "sch_Net", method: "getAllNets", args: {} }),
+    } as MessageEvent);
+    expect(JSON.parse(fake.sent.at(-1)!.raw)).toMatchObject({ id: "prev-off-deny", ok: false, error: { code: "preview_disabled" } });
+
+    // In-flight invoke completing AFTER hot-reload still delivers its result (avoids 30s commitUnknown timeout),
+    // while the next invoke uses the newly tightened policy.
+    await rpc({ action: "save_permissions", preset: "review", overrides: { "design.pcb_edit": true } });
+    let resolveInFlight!: (v: boolean) => void;
+    fake.eda.pcb_Document = {
+      save: () => new Promise<boolean>((r) => { resolveInFlight = r; }),
+    };
+    const inFlightPromise = ovSock.onMessage({
+      data: JSON.stringify({ type: "invoke", id: "inflight-save", namespace: "pcb_Document", method: "save", args: {} }),
+    } as MessageEvent);
+    await rpc({ action: "save_permissions", preset: "review", overrides: {} });
+    resolveInFlight(true);
+    await inFlightPromise;
+    expect(JSON.parse(fake.sent.at(-1)!.raw)).toMatchObject({ id: "inflight-save", ok: true, data: true });
+    await ovSock.onMessage({
+      data: JSON.stringify({ type: "invoke", id: "post-reload-save", namespace: "pcb_Document", method: "save", args: {} }),
+    } as MessageEvent);
+    expect(JSON.parse(fake.sent.at(-1)!.raw)).toMatchObject({ id: "post-reload-save", ok: false, error: { code: "capability_disabled" } });
+
+    // Duplicate auth_ok after hot-reload is ignored (no stale cfg.preset toast or duplicate status_sync)
+    const toastCountBeforeDup = fake.toasts.length;
+    await ovSock.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
+    expect(fake.toasts.length).toBe(toastCountBeforeDup);
 
     // connect RPC rejects short token (< 16 chars)
     expect(await rpc({ action: "connect", token: "too-short" })).toMatchObject({ ok: false });
@@ -521,7 +575,81 @@ describe("eda-extension settings RPC and denials", () => {
         await rpcC({ action: "clear_denials" });
         expect(((await rpcA({ action: "get_state" })) as { state: { recentDenials: unknown[] } }).state.recentDenials).toHaveLength(0);
 
+        // Non-owner C writing to REAL shared storage hot-reloads owner A in-place without disconnecting;
+        // verify A's dispatcher actually switched from review -> standard by invoking pcb_Document.save on sockA2.
+        const origGetC = fakeC.eda.sys_Storage!.getExtensionUserConfig;
+        const origSetC = fakeC.eda.sys_Storage!.setExtensionUserConfig;
+        fakeC.eda.sys_Storage!.getExtensionUserConfig = fakeA.eda.sys_Storage!.getExtensionUserConfig;
+        fakeC.eda.sys_Storage!.setExtensionUserConfig = fakeA.eda.sys_Storage!.setExtensionUserConfig;
+        fakeA.eda.pcb_Document = { save: async () => true };
+        const closedBeforePeerHot = fakeA.closed.length;
+        const peerHotRes = (await rpcC({ action: "save_permissions", preset: "standard", overrides: {} })) as {
+          ok: boolean;
+          state: { connected: boolean; activePreset: string | null };
+        };
+        expect(peerHotRes.ok).toBe(true);
+        expect(peerHotRes.state.connected).toBe(true);
+        expect(peerHotRes.state.activePreset).toBe("standard");
+        expect(fakeA.closed.slice(closedBeforePeerHot).some((c) => c.reason === "reconfigured")).toBe(false);
+        await sockA2.onMessage({
+          data: JSON.stringify({ type: "invoke", id: "peer-hot-save", namespace: "pcb_Document", method: "save", args: {} }),
+        } as MessageEvent);
+        expect(JSON.parse(fakeA.sent.at(-1)!.raw)).toMatchObject({ id: "peer-hot-save", ok: true, data: true });
+
+        // Non-optimistic check: when owner A does NOT immediately reply with status_sync, C keeps old activePreset ("standard").
+        const origPublishC = fakeC.eda.sys_MessageBus!.publish;
+        fakeC.eda.sys_MessageBus!.publish = () => {};
+        const delayedRes = (await rpcC({ action: "save_permissions", preset: "strict", overrides: {} })) as {
+          ok: boolean;
+          state: { connected: boolean; activePreset: string | null };
+        };
+        fakeC.eda.sys_MessageBus!.publish = origPublishC;
+        expect(delayedRes.ok).toBe(true);
+        expect(delayedRes.state.connected).toBe(true);
+        expect(delayedRes.state.activePreset).toBe("standard");
+
+        // Divergent storage on A (C switches back to its own Map) forces A to disconnect with reason "reconfigured"
+        fakeC.eda.sys_Storage!.getExtensionUserConfig = origGetC;
+        fakeC.eda.sys_Storage!.setExtensionUserConfig = origSetC;
+        fakeA.storage.set("jlceda-typed-mcp.bridge-config", { bridgeUrl: "ws://127.0.0.1:8765/bridge/ws", preset: "standard" });
+        const closedBeforeMismatch = fakeA.closed.length;
+        const peerMismatchRes = (await rpcC({ action: "save_permissions", preset: "strict", overrides: {} })) as {
+          ok: boolean;
+          state: { connected: boolean; activePreset: string | null };
+        };
+        expect(peerMismatchRes.ok).toBe(true);
+        expect(peerMismatchRes.state.connected).toBe(false);
+        expect(peerMismatchRes.state.activePreset).toBeNull();
+        expect(fakeA.closed.slice(closedBeforeMismatch).some((c) => c.reason === "reconfigured")).toBe(true);
+
+        // Storage read failure during tryHotReloadDispatcher fails closed (disconnects) instead of falling back to "review"
+        fakeA.storage.set("jlceda-typed-mcp.bridge-config", { bridgeUrl: "ws://127.0.0.1:8765/bridge/ws", preset: "strict" });
+        (globalThis as { eda?: EdaLike }).eda = fakeA.eda;
+        await modA.connectBridge("peer-throw-12345678");
+        const sockThrow = fakeA.sockets[fakeA.sockets.length - 1]!;
+        sockThrow.onOpen();
+        await sockThrow.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
+        const origGetA = fakeA.eda.sys_Storage!.getExtensionUserConfig!;
+        const closedBeforeThrow = fakeA.closed.length;
+        fakeA.eda.sys_Storage!.getExtensionUserConfig = () => { throw new Error("boom"); };
+        fakeA.eda.sys_MessageBus!.publish!("jlceda-typed-mcp.ctrl", {
+          type: "reconfigure_check",
+          origin: "peer-throw",
+          ts: Date.now() + 5000,
+          bridgeUrl: "ws://127.0.0.1:8765/bridge/ws",
+          preset: "review",
+          overridesKey: "",
+        });
+        fakeA.eda.sys_Storage!.getExtensionUserConfig = origGetA;
+        expect(fakeA.closed.slice(closedBeforeThrow).some((c) => c.reason === "reconfigured")).toBe(true);
+        expect(((await rpcA({ action: "get_state" })) as { state: { connected: boolean } }).state.connected).toBe(false);
+
         // Saving a different URL on C disconnects owner A via reconfigure_check with reason "reconfigured"
+        (globalThis as { eda?: EdaLike }).eda = fakeA.eda;
+        await modA.connectBridge("peer-url-change-123456");
+        const sockUrl = fakeA.sockets[fakeA.sockets.length - 1]!;
+        sockUrl.onOpen();
+        await sockUrl.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
         const closedBefore = fakeA.closed.length;
         await rpcC({ action: "save_url", bridgeUrl: "ws://127.0.0.1:8799/bridge/ws" });
         expect(fakeA.closed.length).toBeGreaterThan(closedBefore);
@@ -963,6 +1091,363 @@ describe("eda-extension settings RPC and denials", () => {
       expect(subCalls).toBe(1);
     } finally {
       modNoHandle.deactivate();
+      vi.resetModules();
+    }
+  });
+
+  it("supports opt-in rememberToken (confirmRisk + auth_ok-only persist), disconnect retention, clear_saved_token fallback, and jittered multi-instance-safe autoConnect", async () => {
+    const TOKEN_KEY = "jlceda-typed-mcp.saved-token";
+    await openSettingsPanel();
+    const rpc = fake.rpcServices.get("jlceda-typed-mcp.settings")!;
+
+    // Defaults: rememberToken=false, autoConnect=false, hasSavedToken=false
+    const init = (await rpc({ action: "get_state" })) as {
+      state: { rememberToken: boolean; autoConnect: boolean; hasSavedToken: boolean; hasMemoryToken: boolean };
+    };
+    expect(init.state.rememberToken).toBe(false);
+    expect(init.state.autoConnect).toBe(false);
+    expect(init.state.hasSavedToken).toBe(false);
+    expect(init.state.hasMemoryToken).toBe(false);
+
+    // Connecting while rememberToken=false must NOT persist token
+    await rpc({ action: "connect", token: "ephemeral-only-token-1234" });
+    const sock1 = fake.sockets[fake.sockets.length - 1]!;
+    sock1.onOpen();
+    await sock1.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
+    expect(fake.storage.get(TOKEN_KEY)).toBeUndefined();
+
+    // Enabling rememberToken without confirmRisk MUST be rejected
+    expect(await rpc({ action: "set_token_options", rememberToken: true })).toMatchObject({ ok: false });
+    expect(fake.storage.get(TOKEN_KEY)).toBeUndefined();
+
+    // Enabling rememberToken with confirmRisk=true saves current valid memory token, keeping autoConnect=false
+    const enabled = (await rpc({ action: "set_token_options", rememberToken: true, confirmRisk: true })) as {
+      ok: boolean;
+      tokenSavedNow: boolean;
+      state: { rememberToken: boolean; autoConnect: boolean; hasSavedToken: boolean };
+    };
+    expect(enabled.ok).toBe(true);
+    expect(enabled.tokenSavedNow).toBe(true);
+    expect(enabled.state.rememberToken).toBe(true);
+    expect(enabled.state.autoConnect).toBe(false);
+    expect(enabled.state.hasSavedToken).toBe(true);
+    expect(JSON.stringify(enabled.state)).not.toContain("ephemeral-only-token-1234");
+    expect(fake.storage.get(TOKEN_KEY)).toBe("ephemeral-only-token-1234");
+
+    // Unrelated config writes must preserve rememberToken and autoConnect
+    await rpc({ action: "set_token_options", rememberToken: true, autoConnect: true });
+    expect(await rpc({ action: "set_preview", allowPreview: "true" })).toMatchObject({ ok: false });
+    const previewOn = (await rpc({ action: "set_preview", allowPreview: true })) as {
+      ok: boolean;
+      state: { allowPreview: boolean };
+    };
+    expect(previewOn.ok).toBe(true);
+    expect(previewOn.state.allowPreview).toBe(true);
+    await rpc({ action: "save_url", bridgeUrl: "ws://127.0.0.1:8777/bridge/ws" });
+    await rpc({ action: "save_permissions", preset: "standard", overrides: {} });
+    await rpc({ action: "set_notify_on_deny", notifyOnDeny: false });
+    await rpc({ action: "reset_overrides" });
+    const afterWrites = (await rpc({ action: "get_state" })) as {
+      state: { rememberToken: boolean; autoConnect: boolean; hasSavedToken: boolean; allowPreview: boolean };
+    };
+    expect(afterWrites.state.rememberToken).toBe(true);
+    expect(afterWrites.state.autoConnect).toBe(true);
+    expect(afterWrites.state.hasSavedToken).toBe(true);
+    expect(afterWrites.state.allowPreview).toBe(true);
+
+    // Failed auth_error with a mistyped token must NOT overwrite the working saved token or leak server message text
+    await rpc({ action: "connect", token: "wrong-mistyped-token-9999" });
+    const sockWrong = fake.sockets[fake.sockets.length - 1]!;
+    sockWrong.onOpen();
+    await sockWrong.onMessage({
+      data: JSON.stringify({ type: "auth_error", message: "SECRET_SERVER_TEXT_XYZ" }),
+    } as MessageEvent);
+    expect(fake.storage.get(TOKEN_KEY)).toBe("ephemeral-only-token-1234");
+    const afterAuthErr = (await rpc({ action: "get_state" })) as {
+      state: { connected: boolean; lastConnectError: string | null };
+    };
+    expect(afterAuthErr.state.connected).toBe(false);
+    expect(afterAuthErr.state.lastConnectError).toBe("MCP 桥接口令校验失败，请检查口令是否与本地服务一致。");
+    expect(afterAuthErr.state.lastConnectError).not.toContain("SECRET_SERVER_TEXT_XYZ");
+
+    // Successful auth_ok with a new token updates the saved token and clears lastConnectError
+    await rpc({ action: "connect", token: "updated-good-token-567890" });
+    const sockGood = fake.sockets[fake.sockets.length - 1]!;
+    sockGood.onOpen();
+    await sockGood.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
+    expect(fake.storage.get(TOKEN_KEY)).toBe("updated-good-token-567890");
+    const afterAuthOk = (await rpc({ action: "get_state" })) as {
+      state: { connected: boolean; lastConnectError: string | null };
+    };
+    expect(afterAuthOk.state.connected).toBe(true);
+    expect(afterAuthOk.state.lastConnectError).toBeNull();
+
+    // Disconnect retains saved token on disk, clears memory token, and allows reconnecting without dialog
+    disconnectBridge();
+    const afterDisc = (await rpc({ action: "get_state" })) as {
+      state: { connected: boolean; hasSavedToken: boolean; hasMemoryToken: boolean; lastConnectError: string | null };
+    };
+    expect(afterDisc.state.connected).toBe(false);
+    expect(afterDisc.state.hasSavedToken).toBe(true);
+    expect(afterDisc.state.lastConnectError).toBeNull();
+    expect(afterDisc.state.hasMemoryToken).toBe(false);
+    expect(fake.toasts.at(-1)).toContain("保留本机记住的口令");
+
+    // Auth send failure, onConnected auth timeout, and pre-onConnected timeout all expose fixed Chinese lastConnectError
+    const origSend = fake.eda.sys_WebSocket!.send;
+    fake.eda.sys_WebSocket!.send = () => {
+      throw new Error("INTERNAL_SEND_SECRET_ERR");
+    };
+    try {
+      await rpc({ action: "connect", token: "updated-good-token-567890" });
+      fake.sockets[fake.sockets.length - 1]!.onOpen();
+      const afterSendFail = (await rpc({ action: "get_state" })) as { state: { lastConnectError: string | null } };
+      expect(afterSendFail.state.lastConnectError).toBe("MCP 桥接发送认证消息失败。");
+    } finally {
+      fake.eda.sys_WebSocket!.send = origSend;
+    }
+
+    vi.useFakeTimers();
+    try {
+      await rpc({ action: "connect", token: "updated-good-token-567890" });
+      fake.sockets[fake.sockets.length - 1]!.onOpen();
+      await vi.advanceTimersByTimeAsync(10_500);
+      const afterAuthTimeout = (await rpc({ action: "get_state" })) as { state: { lastConnectError: string | null } };
+      expect(afterAuthTimeout.state.lastConnectError).toBe("MCP 桥接认证超时，请检查口令与本机服务状态后重试。");
+
+      await rpc({ action: "connect", token: "updated-good-token-567890" });
+      await vi.advanceTimersByTimeAsync(10_500);
+      const afterConnTimeout = (await rpc({ action: "get_state" })) as { state: { lastConnectError: string | null } };
+      expect(afterConnTimeout.state.lastConnectError).toContain("--adapter ext");
+      disconnectBridge();
+      const afterClearTimeout = (await rpc({ action: "get_state" })) as { state: { lastConnectError: string | null } };
+      expect(afterClearTimeout.state.lastConnectError).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+    fake.dialogCalls.length = 0;
+    const reconn = (await rpc({ action: "connect" })) as { ok: boolean };
+    expect(reconn.ok).toBe(true);
+    expect(fake.dialogCalls).toHaveLength(0);
+    const sockReconn = fake.sockets[fake.sockets.length - 1]!;
+    sockReconn.onOpen();
+    expect(JSON.parse(fake.sent.at(-1)!.raw).token).toBe("updated-good-token-567890");
+
+    // clear_saved_token wipes disk key (also testing empty-string fallback when deleteExtensionUserConfig fails)
+    fake.setStorageDeleteImpl(() => {
+      throw new Error("delete unsupported");
+    });
+    const cleared = (await rpc({ action: "clear_saved_token" })) as {
+      ok: boolean;
+      state: { rememberToken: boolean; autoConnect: boolean; hasSavedToken: boolean };
+    };
+    fake.setStorageDeleteImpl(undefined);
+    expect(cleared.ok).toBe(true);
+    expect(cleared.state.rememberToken).toBe(false);
+    expect(cleared.state.autoConnect).toBe(false);
+    expect(cleared.state.hasSavedToken).toBe(false);
+    expect(fake.storage.get(TOKEN_KEY)).toBe("");
+
+    // Unverified explicit token in set_token_options must NOT persist or overwrite saved token
+    await rpc({ action: "set_token_options", rememberToken: true, confirmRisk: true });
+    await rpc({ action: "connect", token: "verified-keep-token-12345" });
+    const sockKeep = fake.sockets[fake.sockets.length - 1]!;
+    sockKeep.onOpen();
+    await sockKeep.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
+    expect(fake.storage.get(TOKEN_KEY)).toBe("verified-keep-token-12345");
+    disconnectBridge();
+
+    const unverifiedOpt = (await rpc({
+      action: "set_token_options",
+      rememberToken: true,
+      confirmRisk: true,
+      token: "unverified-bad-token-9999",
+    })) as { ok: boolean; tokenSavedNow: boolean };
+    expect(unverifiedOpt.ok).toBe(true);
+    expect(unverifiedOpt.tokenSavedNow).toBe(false);
+    expect(fake.storage.get(TOKEN_KEY)).toBe("verified-keep-token-12345");
+
+    // clear_saved_token while connected returns keptActiveConnection=true without dropping socket
+    await rpc({ action: "connect", token: "active-session-tok-123456" });
+    const sockActive = fake.sockets[fake.sockets.length - 1]!;
+    sockActive.onOpen();
+    await sockActive.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
+    const clearedConn = (await rpc({ action: "clear_saved_token" })) as {
+      ok: boolean;
+      keptActiveConnection: boolean;
+      state: { connected: boolean; rememberToken: boolean; hasSavedToken: boolean };
+    };
+    expect(clearedConn.ok).toBe(true);
+    expect(clearedConn.keptActiveConnection).toBe(true);
+    expect(clearedConn.state.connected).toBe(true);
+    expect(clearedConn.state.rememberToken).toBe(false);
+    expect(clearedConn.state.hasSavedToken).toBe(false);
+    expect(fake.storage.get(TOKEN_KEY) || "").toBe("");
+
+    // auth_ok race: trigger clear_saved_token synchronously from status_sync broadcast so clear commits FIRST;
+    // serialized auth_ok re-check must NOT resurrect the cleared token.
+    await rpc({ action: "set_token_options", rememberToken: true, confirmRisk: true });
+    await rpc({ action: "connect", token: "raced-connect-tok-123456" });
+    const sockRace = fake.sockets[fake.sockets.length - 1]!;
+    sockRace.onOpen();
+    let clearPromise: Promise<unknown> | undefined;
+    const origPublish = fake.eda.sys_MessageBus!.publish;
+    fake.eda.sys_MessageBus!.publish = (topic: string, msg: unknown) => {
+      if (!clearPromise && msg && typeof msg === "object" && (msg as { type?: string }).type === "status_sync" && (msg as { connected?: boolean }).connected) {
+        clearPromise = rpc({ action: "clear_saved_token" });
+      }
+      return origPublish?.call(fake.eda.sys_MessageBus, topic, msg);
+    };
+    await sockRace.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
+    fake.eda.sys_MessageBus!.publish = origPublish;
+    expect(clearPromise).toBeDefined();
+    await clearPromise;
+    expect(fake.storage.get(TOKEN_KEY) || "").toBe("");
+    const postRaceState = (await rpc({ action: "get_state" })) as {
+      state: { rememberToken: boolean; autoConnect: boolean; hasSavedToken: boolean };
+    };
+    expect(postRaceState.state).toMatchObject({ rememberToken: false, autoConnect: false, hasSavedToken: false });
+    disconnectBridge();
+
+    // Disabling rememberToken wipes saved key and leaves flags false
+    await rpc({ action: "set_token_options", rememberToken: true, confirmRisk: true });
+    await rpc({ action: "connect", token: "idle-clear-token-1234567" });
+    const sockIdle = fake.sockets[fake.sockets.length - 1]!;
+    sockIdle.onOpen();
+    await sockIdle.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
+    const turnedOff = (await rpc({ action: "set_token_options", rememberToken: false })) as {
+      ok: boolean;
+      state: { rememberToken: boolean; autoConnect: boolean; hasSavedToken: boolean };
+    };
+    expect(turnedOff.ok).toBe(true);
+    expect(turnedOff.state.rememberToken).toBe(false);
+    expect(turnedOff.state.autoConnect).toBe(false);
+    expect(turnedOff.state.hasSavedToken).toBe(false);
+    expect(fake.storage.get(TOKEN_KEY) || "").toBe("");
+    disconnectBridge();
+
+    // Roll back rememberToken in config (and return state) when persistSavedToken fails on a verified active session
+    await rpc({ action: "connect", token: "rollback-test-token-123456" });
+    const sockRb = fake.sockets[fake.sockets.length - 1]!;
+    sockRb.onOpen();
+    await sockRb.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
+    const origSet = fake.eda.sys_Storage!.setExtensionUserConfig!;
+    fake.eda.sys_Storage!.setExtensionUserConfig = async (k: string, v: unknown) => {
+      if (k === TOKEN_KEY) return false;
+      return await origSet(k, v);
+    };
+    const failPersist = (await rpc({
+      action: "set_token_options",
+      rememberToken: true,
+      autoConnect: true,
+      confirmRisk: true,
+    })) as { ok: boolean; state?: { rememberToken: boolean; autoConnect: boolean; hasSavedToken: boolean } };
+    fake.eda.sys_Storage!.setExtensionUserConfig = origSet;
+    expect(failPersist.ok).toBe(false);
+    expect(failPersist.state?.rememberToken).toBe(false);
+    expect(failPersist.state?.autoConnect).toBe(false);
+    expect(failPersist.state?.hasSavedToken).toBe(false);
+    const afterRbState = (await rpc({ action: "get_state" })) as {
+      state: { rememberToken: boolean; autoConnect: boolean; hasSavedToken: boolean };
+    };
+    expect(afterRbState.state.rememberToken).toBe(false);
+    expect(afterRbState.state.autoConnect).toBe(false);
+    expect(afterRbState.state.hasSavedToken).toBe(false);
+    disconnectBridge();
+
+    // denials.ts hides enable hint for critical preview_disabled and unimplemented preview handlers
+    const { recordDenial } = await import("../src/denials.js");
+    fake.toasts.length = 0;
+    recordDenial(fake.eda, "dmt_SourceBoard.removeBoard", "preview_disabled", "commerce.order", true);
+    expect(fake.toasts.at(-1)).toContain("极高风险预览接口");
+    expect(fake.toasts.at(-1)).not.toContain("允许预览接口");
+    recordDenial(fake.eda, "unregistered_Ns.missing", "preview_disabled", "design.read", true);
+    expect(fake.toasts.at(-1)).toContain("未受支持的预览接口");
+
+    // activate() autoConnect: silent, jittered, no dialog, skipped if peer connected, and cancelled by manual disconnect/connect
+    vi.useFakeTimers();
+    try {
+      const subscribers = new Map<string, Set<(msg: unknown) => void>>();
+      const attachBus = (t: ReturnType<typeof createFakeEda>) => {
+        t.eda.sys_MessageBus!.subscribe = (topic: string, fn: (msg: unknown) => void) => {
+          const set = subscribers.get(topic) ?? new Set();
+          set.add(fn);
+          subscribers.set(topic, set);
+          return { cancel: () => set.delete(fn) };
+        };
+        t.eda.sys_MessageBus!.publish = (topic: string, msg: unknown) => {
+          for (const fn of [...(subscribers.get(topic) ?? [])]) fn(msg);
+        };
+      };
+
+      const fakeAuto = createFakeEda();
+      attachBus(fakeAuto);
+      fakeAuto.storage.set("jlceda-typed-mcp.onboarding-shown", true);
+      fakeAuto.storage.set("jlceda-typed-mcp.bridge-config", {
+        bridgeUrl: "ws://127.0.0.1:8765/bridge/ws",
+        preset: "review",
+        rememberToken: true,
+        autoConnect: true,
+      });
+      fakeAuto.storage.set(TOKEN_KEY, "auto-connect-token-123456");
+
+      vi.resetModules();
+      (globalThis as { eda?: EdaLike }).eda = fakeAuto.eda;
+      const modAuto = await import("../src/index.js");
+      try {
+        // Manual disconnect cancels pending autoConnectTimer
+        modAuto.activate();
+        modAuto.disconnectBridge();
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(fakeAuto.sockets).toHaveLength(0);
+
+        // Manual connect cancels pending autoConnectTimer (only the manual socket is opened)
+        modAuto.activate();
+        await modAuto.connectBridge("manual-override-tok-1234");
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(fakeAuto.sockets).toHaveLength(1);
+        modAuto.disconnectBridge();
+        fakeAuto.sockets.length = 0;
+
+        // Fresh activate proceeds silently after jitter delay
+        modAuto.activate();
+        expect(fakeAuto.sockets).toHaveLength(0);
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(fakeAuto.sockets).toHaveLength(1);
+        expect(fakeAuto.dialogCalls).toHaveLength(0);
+        fakeAuto.sockets[0]!.onOpen();
+        expect(JSON.parse(fakeAuto.sent.at(-1)!.raw).token).toBe("auto-connect-token-123456");
+        await fakeAuto.sockets[0]!.onMessage({ data: JSON.stringify({ type: "auth_ok" }) } as MessageEvent);
+        expect(fakeAuto.toasts.some((t) => t.includes("已自动连接"))).toBe(true);
+
+        // Second sibling context skips autoConnect because modAuto is already connected
+        const fakePeer = createFakeEda();
+        attachBus(fakePeer);
+        fakePeer.storage.set("jlceda-typed-mcp.onboarding-shown", true);
+        fakePeer.storage.set("jlceda-typed-mcp.bridge-config", {
+          bridgeUrl: "ws://127.0.0.1:8765/bridge/ws",
+          preset: "review",
+          rememberToken: true,
+          autoConnect: true,
+        });
+        fakePeer.storage.set(TOKEN_KEY, "auto-connect-token-123456");
+        vi.resetModules();
+        (globalThis as { eda?: EdaLike }).eda = fakePeer.eda;
+        const modPeer = await import("../src/index.js");
+        try {
+          modPeer.activate();
+          await vi.advanceTimersByTimeAsync(2100);
+          expect(fakePeer.sockets).toHaveLength(0);
+        } finally {
+          (globalThis as { eda?: EdaLike }).eda = fakePeer.eda;
+          modPeer.deactivate();
+        }
+      } finally {
+        (globalThis as { eda?: EdaLike }).eda = fakeAuto.eda;
+        modAuto.deactivate();
+      }
+    } finally {
+      vi.useRealTimers();
       vi.resetModules();
     }
   });

@@ -54,12 +54,26 @@
 
       const own = (map, key) => (map && Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined);
 
+      const snapGens = () => ({ myDenialsGen: denialsGen, myNotifyGen: notifyToggleGen, myPreviewGen: previewToggleGen, myTokenOptsGen: tokenOptsGen });
+      const applyTokState = (s, gens, myGen) => {
+        if (!s) return;
+        if (myGen === syncGen) updateLiveStatus(s, gens);
+        else { const p = Object.assign({}, currentState || {}, { rememberToken: Boolean(s.rememberToken), autoConnect: Boolean(s.autoConnect), hasSavedToken: Boolean(s.hasSavedToken) }); currentState = p; updateTokenPersistenceUi(p); }
+        tokenOptsGen += 1;
+      };
       const applyState = (state, opts) => {
-        currentState = state;
+        const prev = currentState;
+        currentState = Object.assign({}, state, prev ? {
+          recentDenials: prev.recentDenials,
+          notifyOnDeny: typeof prev.notifyOnDeny === "boolean" ? prev.notifyOnDeny : state.notifyOnDeny,
+          allowPreview: typeof prev.allowPreview === "boolean" ? prev.allowPreview : state.allowPreview,
+          rememberToken: typeof prev.rememberToken === "boolean" ? prev.rememberToken : state.rememberToken,
+          autoConnect: typeof prev.autoConnect === "boolean" ? prev.autoConnect : state.autoConnect,
+          hasSavedToken: typeof prev.hasSavedToken === "boolean" ? prev.hasSavedToken : state.hasSavedToken,
+          hasMemoryToken: typeof prev.hasMemoryToken === "boolean" ? prev.hasMemoryToken : state.hasMemoryToken,
+        } : {});
         const keepUrl = Boolean(opts && opts.preserveUrlInput);
-        if (!keepUrl) {
-          el("bridgeUrl").value = state.configuredUrl || "";
-        }
+        if (!keepUrl) el("bridgeUrl").value = state.configuredUrl || "";
         el("presetSelect").value = safePreset(state.configuredPreset);
         overridesDraft = {};
         overridesDraft[safePreset(state.configuredPreset)] = Object.assign({}, state.overrides || {});
@@ -71,8 +85,7 @@
 
       const refresh = async () => {
         const myGen = syncGen;
-        const myDenialsGen = denialsGen;
-        const myNotifyGen = notifyToggleGen;
+        const gens = snapGens();
         const initUrlDraft = el("bridgeUrl").value;
         const res = await callRpc({ action: "get_state" });
         if (myGen !== syncGen) return;
@@ -80,7 +93,7 @@
           throw new Error((res && res.error) || "无法读取扩展状态");
         }
         const preserveUrlInput = el("bridgeUrl").value !== initUrlDraft;
-        applyState(res.state, { myDenialsGen, myNotifyGen, preserveUrlInput });
+        applyState(res.state, Object.assign({}, gens, { preserveUrlInput }));
       };
 
       let syncGen = 0;
@@ -124,6 +137,11 @@
       let refreshInFlight = false;
       let recheckInFlight = false;
       let notifyToggleGen = 0;
+      let previewToggleGen = 0;
+      let previewToggleInFlight = false;
+      let tokenOptsGen = 0;
+      let tokenOptsInFlight = false;
+      let clearSavedTokenInFlight = false;
 
       const startConnectPoll = () => {
         stopConnectPoll();
@@ -140,7 +158,7 @@
           }
           stopConnectPoll();
           syncGen += 1;
-          setFeedback("暂未连上，请确认 AI 客户端中的转接程序已启动、地址和口令一致。", "err");
+          setFeedback("暂未连上，请确认转接程序已以 --adapter ext 模式启动（--adapter cli 模式不监听桥接端口，本插件连不上）、地址和口令一致。", "err");
         }, 20000);
         connectDeadlineTimer = myDeadlineTimer;
         const myTimer = setInterval(async () => {
@@ -154,19 +172,18 @@
           if (Date.now() - pollStartedAt >= 20000 && !isConfirmingCritical) {
             stopConnectPoll();
             syncGen += 1;
-            setFeedback("暂未连上，请确认 AI 客户端中的转接程序已启动、地址和口令一致。", "err");
+            setFeedback("暂未连上，请确认转接程序已以 --adapter ext 模式启动（--adapter cli 模式不监听桥接端口，本插件连不上）、地址和口令一致。", "err");
             return;
           }
           if (pollInFlight || isConfirmingCritical) return;
           pollInFlight = true;
           attempts += 1;
-          const myDenialsGen = denialsGen;
-          const myNotifyGen = notifyToggleGen;
+          const gens = snapGens();
           try {
             const res = await callRpc({ action: "get_state" });
             if (myGen !== syncGen) return;
             if (res && res.ok && res.state) {
-              updateLiveStatus(res.state, { myDenialsGen, myNotifyGen });
+              updateLiveStatus(res.state, gens);
               if (res.state.connected) {
                 stopConnectPoll();
                 setFeedback("已成功连接 AI 助手。", "ok");
@@ -177,6 +194,11 @@
                 setFeedback("未开启「允许外部交互」权限，请先在扩展管理器勾选后再试。", "err");
                 return;
               }
+              if (typeof res.state.lastConnectError === "string" && res.state.lastConnectError) {
+                stopConnectPoll();
+                setFeedback(res.state.lastConnectError, "err");
+                return;
+              }
             }
           } catch {
             // Keep retrying briefly
@@ -185,7 +207,7 @@
           }
           if (myGen === syncGen && attempts >= 30) {
             stopConnectPoll();
-            setFeedback("暂未连上，请确认 AI 客户端中的转接程序已启动、地址和口令一致。", "err");
+            setFeedback("暂未连上，请确认转接程序已以 --adapter ext 模式启动（--adapter cli 模式不监听桥接端口，本插件连不上）、地址和口令一致。", "err");
           }
         }, 400);
         connectPollTimer = myTimer;
@@ -196,13 +218,12 @@
         if (connectPollTimer || liveSyncInFlight || isConfirmingCritical) return;
         liveSyncInFlight = true;
         const myGen = syncGen;
-        const myDenialsGen = denialsGen;
-        const myNotifyGen = notifyToggleGen;
+        const gens = snapGens();
         try {
           const res = await callRpc({ action: "get_state" });
           if (myGen !== syncGen) return;
           if (res && res.ok && res.state) {
-            updateLiveStatus(res.state, { myDenialsGen, myNotifyGen });
+            updateLiveStatus(res.state, gens);
           }
         } catch {
           // Ignore transient polling failures
@@ -246,13 +267,12 @@
       });
 
       el("saveBtn").addEventListener("click", async () => {
-        if (saveUrlInFlight) return;
+        if (isConfirmingCritical || saveUrlInFlight) return;
         saveUrlInFlight = true;
         el("saveBtn").disabled = true;
         const myGen = syncGen;
         const myUrlWriteGen = ++urlWriteGen;
-        const myDenialsGen = denialsGen;
-        const myNotifyGen = notifyToggleGen;
+        const gens = snapGens();
         try {
           const bridgeUrl = el("bridgeUrl").value.trim();
           const res = await callRpc({ action: "save_url", bridgeUrl });
@@ -268,7 +288,7 @@
           if (myGen === syncGen) {
             stopConnectPoll();
             syncGen += 1;
-            updateLiveStatus(res.state, { myDenialsGen, myNotifyGen });
+            updateLiveStatus(res.state, gens);
             setFeedback("地址已保存（如地址有变动已安全断开旧连接）。", "ok");
           }
           updateConfigPreview();
@@ -306,8 +326,7 @@
         setPermControlsDisabled(true);
         const myGen = syncGen;
         const myPermWriteGen = ++permWriteGen;
-        const myDenialsGen = denialsGen;
-        const myNotifyGen = notifyToggleGen;
+        const gens = snapGens();
         try {
           const res = await callRpc({
             action: "save_permissions",
@@ -330,11 +349,11 @@
           if (myGen === syncGen) {
             stopConnectPoll();
             syncGen += 1;
-            updateLiveStatus(res.state, { myDenialsGen, myNotifyGen });
+            updateLiveStatus(res.state, gens);
           }
           renderCaps(res.state);
           updateConfigPreview();
-          setFeedback("权限设置已保存（如有变动已安全断开旧连接）。", "ok", "capFeedback");
+          setFeedback("权限设置已保存。", "ok", "capFeedback");
         } catch (err) {
           if (myGen === syncGen) {
             setFeedback(err && err.message ? err.message : String(err), "err", "capFeedback");
@@ -347,18 +366,19 @@
       });
 
       el("notifyOnDenyToggle").addEventListener("change", async () => {
+        if (isConfirmingCritical) { el("notifyOnDenyToggle").checked = lastConfirmedNotifyOnDeny; return; }
+        const myGen = syncGen;
         const myToggleGen = ++notifyToggleGen;
-        const myDenialsGen = denialsGen;
+        const gens = snapGens();
         const nextVal = el("notifyOnDenyToggle").checked;
         try {
           const res = await callRpc({ action: "set_notify_on_deny", notifyOnDeny: nextVal });
           if (myToggleGen !== notifyToggleGen) return;
-          if (!res || !res.ok) {
-            el("notifyOnDenyToggle").checked = lastConfirmedNotifyOnDeny;
-            setFeedback((res && res.error) || "保存提示开关失败", "err");
-            return;
-          }
-          updateLiveStatus(res.state, { myDenialsGen, myNotifyGen: myToggleGen });
+          if (!res || !res.ok) { el("notifyOnDenyToggle").checked = lastConfirmedNotifyOnDeny; return setFeedback((res && res.error) || "保存提示开关失败", "err"); }
+          const v = res.state && typeof res.state.notifyOnDeny === "boolean" ? res.state.notifyOnDeny : nextVal;
+          if (myGen === syncGen) updateLiveStatus(res.state, gens);
+          else { lastConfirmedNotifyOnDeny = v; el("notifyOnDenyToggle").checked = v; if (currentState) currentState.notifyOnDeny = v; }
+          notifyToggleGen += 1;
         } catch (err) {
           if (myToggleGen !== notifyToggleGen) return;
           el("notifyOnDenyToggle").checked = lastConfirmedNotifyOnDeny;
@@ -366,8 +386,168 @@
         }
       });
 
+      el("allowPreviewToggle").addEventListener("change", async () => {
+        if (isConfirmingCritical || previewToggleInFlight) {
+          el("allowPreviewToggle").checked = lastConfirmedAllowPreview;
+          return;
+        }
+        previewToggleInFlight = true;
+        el("allowPreviewToggle").disabled = true;
+        const myGen = syncGen;
+        const myPreviewGen = ++previewToggleGen;
+        const gens = snapGens();
+        const nextVal = el("allowPreviewToggle").checked;
+        const wasConnected = Boolean(currentState && currentState.connected);
+        try {
+          const res = await callRpc({ action: "set_preview", allowPreview: nextVal });
+          if (myPreviewGen !== previewToggleGen) return;
+          if (!res || !res.ok) {
+            el("allowPreviewToggle").checked = lastConfirmedAllowPreview;
+            if (res && res.state && myGen === syncGen) updateLiveStatus(res.state, gens);
+            previewToggleGen += 1;
+            return setFeedback((res && res.error) || "保存预览接口开关失败", "err", "capFeedback");
+          }
+          const confirmed = res.state && typeof res.state.allowPreview === "boolean" ? res.state.allowPreview : nextVal;
+          lastConfirmedAllowPreview = confirmed;
+          el("allowPreviewToggle").checked = confirmed;
+          if (currentState) currentState.allowPreview = confirmed;
+          else currentState = { allowPreview: confirmed };
+          let dropped = false;
+          let stayedOn = false;
+          if (myGen === syncGen) { stopConnectPoll(); syncGen += 1; updateLiveStatus(res.state, gens); previewToggleGen += 1; dropped = wasConnected && res.state && !res.state.connected; stayedOn = wasConnected && res.state && res.state.connected; }
+          else { previewToggleGen += 1; }
+          const tail = dropped ? "；旧连接已安全断开" : (stayedOn ? "；已立即生效" : "");
+          setFeedback(confirmed ? "已开启预览接口门禁（需与上方对应权限同时开启" + tail + "）。" : "已关闭预览接口门禁" + (tail ? "（" + tail.slice(1) + "）。" : "。"), "ok", "capFeedback");
+        } catch (err) {
+          if (myPreviewGen !== previewToggleGen) return;
+          el("allowPreviewToggle").checked = lastConfirmedAllowPreview;
+          setFeedback(err && err.message ? err.message : String(err), "err", "capFeedback");
+        } finally {
+          previewToggleInFlight = false;
+          el("allowPreviewToggle").disabled = false;
+        }
+      });
+
+      el("rememberTokenToggle").addEventListener("change", async () => {
+        if (isConfirmingCritical || tokenOptsInFlight || clearSavedTokenInFlight) {
+          el("rememberTokenToggle").checked = lastConfirmedRememberToken;
+          return;
+        }
+        const wantRemember = el("rememberTokenToggle").checked;
+        if (wantRemember) {
+          const accepted = await confirmRememberToken();
+          if (!accepted || tokenOptsInFlight || clearSavedTokenInFlight) {
+            el("rememberTokenToggle").checked = lastConfirmedRememberToken;
+            if (!accepted) setFeedback("已取消开启记住口令，口令仍仅保存在内存中。", "");
+            return;
+          }
+        }
+        tokenOptsInFlight = true;
+        el("rememberTokenToggle").disabled = true;
+        el("autoConnectToggle").disabled = true;
+        const myGen = syncGen;
+        const myTokenGen = ++tokenOptsGen;
+        const gens = snapGens();
+        try {
+          const payload = wantRemember
+            ? { action: "set_token_options", rememberToken: true, autoConnect: false, confirmRisk: true }
+            : { action: "set_token_options", rememberToken: false, autoConnect: false };
+          const res = await callRpc(payload);
+          if (myTokenGen !== tokenOptsGen) return;
+          if (!res || !res.ok) {
+            if (res && res.state) applyTokState(res.state, gens, myGen);
+            else { el("rememberTokenToggle").checked = lastConfirmedRememberToken; el("autoConnectToggle").checked = lastConfirmedAutoConnect; }
+            return setFeedback((res && res.error) || "保存记住口令设置失败", "err");
+          }
+          applyTokState(res.state, gens, myGen);
+          if (wantRemember) {
+            setFeedback(
+              res.tokenSavedNow
+                ? "已开启记住口令并将当前已验证口令明文保存到本机扩展配置（自动连接仍需手动勾选）。"
+                : "已开启记住口令；成功连接一次后将自动保存到本机（自动连接仍需手动勾选）。",
+              "ok",
+            );
+          } else {
+            setFeedback("已关闭记住口令，并清除已保存口令与自动连接。", "ok");
+          }
+        } catch (err) {
+          if (myTokenGen !== tokenOptsGen) return;
+          el("rememberTokenToggle").checked = lastConfirmedRememberToken;
+          el("autoConnectToggle").checked = lastConfirmedAutoConnect;
+          setFeedback(err && err.message ? err.message : String(err), "err");
+        } finally {
+          tokenOptsInFlight = false;
+          el("rememberTokenToggle").disabled = false;
+          el("autoConnectToggle").disabled = !lastConfirmedRememberToken;
+        }
+      });
+
+      el("autoConnectToggle").addEventListener("change", async () => {
+        if (isConfirmingCritical || tokenOptsInFlight || clearSavedTokenInFlight || !lastConfirmedRememberToken) {
+          el("autoConnectToggle").checked = lastConfirmedAutoConnect;
+          return;
+        }
+        const nextAuto = el("autoConnectToggle").checked;
+        tokenOptsInFlight = true;
+        el("autoConnectToggle").disabled = true;
+        const myGen = syncGen;
+        const myTokenGen = ++tokenOptsGen;
+        const gens = snapGens();
+        try {
+          const res = await callRpc({ action: "set_token_options", rememberToken: true, autoConnect: nextAuto });
+          if (myTokenGen !== tokenOptsGen) return;
+          if (!res || !res.ok) {
+            if (res && res.state) applyTokState(res.state, gens, myGen);
+            else el("autoConnectToggle").checked = lastConfirmedAutoConnect;
+            return setFeedback((res && res.error) || "保存自动连接设置失败", "err");
+          }
+          applyTokState(res.state, gens, myGen);
+          setFeedback(
+            nextAuto ? "已开启启动时自动连接（仅静默连接，失败不弹窗）。" : "已关闭启动时自动连接。",
+            "ok",
+          );
+        } catch (err) {
+          if (myTokenGen !== tokenOptsGen) return;
+          el("autoConnectToggle").checked = lastConfirmedAutoConnect;
+          setFeedback(err && err.message ? err.message : String(err), "err");
+        } finally {
+          tokenOptsInFlight = false;
+          el("autoConnectToggle").disabled = !lastConfirmedRememberToken;
+        }
+      });
+
+      el("clearSavedTokenBtn").addEventListener("click", async () => {
+        if (isConfirmingCritical || clearSavedTokenInFlight || tokenOptsInFlight) return;
+        clearSavedTokenInFlight = true;
+        el("clearSavedTokenBtn").disabled = true;
+        const myGen = syncGen;
+        const myTokenGen = ++tokenOptsGen;
+        const gens = snapGens();
+        try {
+          const res = await callRpc({ action: "clear_saved_token" });
+          if (myTokenGen !== tokenOptsGen) return;
+          if (!res || !res.ok) {
+            if (res && res.state) applyTokState(res.state, gens, myGen);
+            return setFeedback((res && res.error) || "清除已保存口令失败", "err");
+          }
+          applyTokState(res.state, gens, myGen);
+          setFeedback(
+            res.keptActiveConnection
+              ? "已清除已保存口令并关闭自动连接（当前活动连接未中断，如需断开请点「断开连接」）。"
+              : "已清除已保存口令并关闭自动连接。",
+            "ok",
+          );
+        } catch (err) {
+          if (myTokenGen !== tokenOptsGen) return;
+          setFeedback(err && err.message ? err.message : String(err), "err");
+        } finally {
+          clearSavedTokenInFlight = false;
+          el("clearSavedTokenBtn").disabled = !(currentState && (currentState.hasSavedToken || currentState.rememberToken));
+        }
+      });
+
       el("clearDenialsBtn").addEventListener("click", async () => {
-        if (clearDenialsInFlight) return;
+        if (isConfirmingCritical || clearDenialsInFlight) return;
         clearDenialsInFlight = true;
         el("clearDenialsBtn").disabled = true;
         try {
@@ -389,7 +569,7 @@
       });
 
       el("connectBtn").addEventListener("click", async () => {
-        if (connectInFlight) return;
+        if (isConfirmingCritical || connectInFlight) return;
         const enteredUrl = el("bridgeUrl").value.trim();
         if (!enteredUrl) {
           setFeedback("请先填写本机服务地址。", "err");
@@ -405,8 +585,7 @@
           if (!currentState || enteredUrl !== currentState.configuredUrl) {
             myUrlWriteGen = ++urlWriteGen;
             inUrlSave = true;
-            const myDenialsGen = denialsGen;
-            const myNotifyGen = notifyToggleGen;
+            const gens = snapGens();
             const urlRes = await callRpc({ action: "save_url", bridgeUrl: enteredUrl });
             inUrlSave = false;
             if (myConnectGen !== syncGen || myUrlWriteGen !== urlWriteGen) return;
@@ -418,20 +597,19 @@
             if (el("bridgeUrl").value.trim() === enteredUrl) {
               el("bridgeUrl").value = urlRes.state.configuredUrl || "";
             }
-            updateLiveStatus(urlRes.state, { myDenialsGen, myNotifyGen });
+            updateLiveStatus(urlRes.state, gens);
             updateConfigPreview();
           }
           const tokInput = el("tokenInput");
           const token = tokInput.value.trim();
           tokInput.value = "";
-          const myDenialsGen = denialsGen;
-          const myNotifyGen = notifyToggleGen;
+          const gens = snapGens();
           const res = await callRpc(
             { action: "connect", ...(token ? { token } : {}) },
             token ? 15000 : 60000,
           );
           if (myConnectGen !== syncGen) return;
-          if (res && res.state) updateLiveStatus(res.state, { myDenialsGen, myNotifyGen });
+          if (res && res.state) updateLiveStatus(res.state, gens);
           if (!res || !res.ok) {
             setFeedback((res && res.error) || "连接发起失败", "err");
             return;
@@ -454,14 +632,13 @@
       });
 
       el("disconnectBtn").addEventListener("click", async () => {
-        if (disconnectInFlight) return;
+        if (isConfirmingCritical || disconnectInFlight) return;
         disconnectInFlight = true;
         el("disconnectBtn").disabled = true;
         stopConnectPoll();
         const myDisconnectGen = ++syncGen;
         try {
-          const myDenialsGen = denialsGen;
-          const myNotifyGen = notifyToggleGen;
+          const gens = snapGens();
           el("tokenInput").value = "";
           const res = await callRpc({ action: "disconnect" });
           if (myDisconnectGen !== syncGen) return;
@@ -469,8 +646,13 @@
             setFeedback((res && res.error) || "断开失败", "err");
             return;
           }
-          updateLiveStatus(res.state, { myDenialsGen, myNotifyGen });
-          setFeedback("已断开连接并清空内存口令。", "ok");
+          updateLiveStatus(res.state, gens);
+          setFeedback(
+            res.state && res.state.hasSavedToken
+              ? "已断开连接（已保留本机记住的口令；如需彻底删除请点「清除已保存口令」）。"
+              : "已断开连接并清空内存口令。",
+            "ok",
+          );
         } catch (err) {
           if (myDisconnectGen === syncGen) {
             setFeedback(err && err.message ? err.message : String(err), "err");
@@ -492,8 +674,7 @@
         setPermControlsDisabled(true);
         const myGen = syncGen;
         const myPermWriteGen = ++permWriteGen;
-        const myDenialsGen = denialsGen;
-        const myNotifyGen = notifyToggleGen;
+        const gens = snapGens();
         try {
           const res = await callRpc({ action: "reset_overrides" });
           if (myPermWriteGen !== permWriteGen) return;
@@ -512,7 +693,7 @@
           if (myGen === syncGen) {
             stopConnectPoll();
             syncGen += 1;
-            updateLiveStatus(res.state, { myDenialsGen, myNotifyGen });
+            updateLiveStatus(res.state, gens);
           }
           renderCaps(res.state);
           updateConfigPreview();
@@ -539,12 +720,11 @@
             if (myGen === syncGen) setFeedback("状态已刷新。", "ok");
             return;
           }
-          const myDenialsGen = denialsGen;
-          const myNotifyGen = notifyToggleGen;
+          const gens = snapGens();
           const res = await callRpc({ action: "get_state" });
           if (myGen !== syncGen) return;
           if (!res || !res.ok) throw new Error((res && res.error) || "无法读取扩展状态");
-          applyState(res.state, { myDenialsGen, myNotifyGen });
+          applyState(res.state, gens);
           setFeedback("状态已刷新。", "ok");
         } catch (err) {
           if (myGen === syncGen) {
@@ -557,17 +737,16 @@
       });
 
       el("recheckPermBtn").addEventListener("click", async () => {
-        if (recheckInFlight) return;
+        if (isConfirmingCritical || recheckInFlight) return;
         recheckInFlight = true;
         el("recheckPermBtn").disabled = true;
         const myGen = syncGen;
         try {
-          const myDenialsGen = denialsGen;
-          const myNotifyGen = notifyToggleGen;
+          const gens = snapGens();
           const res = await callRpc({ action: "get_state" });
           if (myGen !== syncGen) return;
           if (!res || !res.ok) throw new Error((res && res.error) || "检测失败");
-          updateLiveStatus(res.state, { myDenialsGen, myNotifyGen });
+          updateLiveStatus(res.state, gens);
           if (res.state.externalInteraction === true) {
             setFeedback("已检测到「允许外部交互」已开启，可以点击「连接 AI 助手」。", "ok");
           } else if (res.state.externalInteraction === false) {
@@ -595,7 +774,7 @@
 
       let exportInFlight = false;
       el("exportBundleBtn").addEventListener("click", async () => {
-        if (exportInFlight) return;
+        if (isConfirmingCritical || exportInFlight) return;
         exportInFlight = true;
         el("exportBundleBtn").disabled = true;
         try {

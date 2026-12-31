@@ -14,6 +14,7 @@ const DENY_TOAST_COOLDOWN_MS = 1500;
 const MAX_DENY_TOAST_MAP_SIZE = 64;
 const RECORDED_DENY_CODES = new Set([
   "capability_disabled",
+  "preview_disabled",
   "unknown_surface",
   "browser_fs_unsupported",
   "path_denied",
@@ -99,7 +100,17 @@ export function recordDenial(
     }
   }
   lastDenyToastAt.set(throttleKey, nowMs);
-  if (code === "capability_disabled" && safeCap) {
+  if (code === "preview_disabled" && safeCap) {
+    const isCritical = CAPABILITY_REGISTRY[safeCap].riskLevel === "critical";
+    const hasHandler = Object.hasOwn(EXTENSION_METHOD_HANDLERS, safeSurface);
+    if (isCritical) {
+      notify(edaObj, `已拦截极高风险预览接口（${safeSurface}）。`);
+    } else if (hasHandler) {
+      notify(edaObj, `已拦截预览接口（${safeSurface}）：需同时开启「允许预览接口」与 ${safeCap}。`);
+    } else {
+      notify(edaObj, `已拦截未受支持的预览接口（${safeSurface}）。`);
+    }
+  } else if (code === "capability_disabled" && safeCap) {
     const isCritical = CAPABILITY_REGISTRY[safeCap].riskLevel === "critical";
     const hasHandler = Object.hasOwn(EXTENSION_METHOD_HANDLERS, safeSurface);
     if (isCritical) {

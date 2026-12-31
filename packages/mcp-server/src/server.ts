@@ -22,7 +22,7 @@ import {
 import { executeToolDef, getEnabledTools, type ToolRuntimeContext } from "./tools/index.js";
 
 export const SERVER_NAME = "jlceda-typed-mcp";
-export const SERVER_VERSION = "0.1.0";
+export const SERVER_VERSION = "0.1.1";
 
 export interface CreateServerDeps {
   readonly capabilities: CapabilityState;
@@ -72,7 +72,8 @@ export function createMcpServer(deps: CreateServerDeps): McpServer {
             text: JSON.stringify({
               ok: false,
               code: "capability_disabled",
-              message: `Tool "${req.params.name}" is disabled (strict preset: no capabilities enabled).`,
+              message: `Server policy denied tool "${req.params.name}": disabled (strict preset: no capabilities enabled).`,
+              details: { deniedBy: "server" },
             }),
           },
         ],
@@ -300,7 +301,9 @@ export async function startStdioServer(deps: CreateServerDeps): Promise<McpServe
 
 export async function runFromCli(argv: readonly string[] = process.argv.slice(2)): Promise<void> {
   const config = loadServerConfig(argv);
-  const capabilities = resolveCapabilities(config.preset, config.overrides, config.adapter.type);
+  const capabilities = resolveCapabilities(config.preset, config.overrides, config.adapter.type, {
+    allowPreview: config.allowPreview,
+  });
   const audit = new AuditLogger({
     ...(config.auditLogPath ? { auditLogPath: config.auditLogPath } : {}),
     ...(config.unknownHitLogPath ? { unknownHitLogPath: config.unknownHitLogPath } : {}),
@@ -324,6 +327,9 @@ export async function runFromCli(argv: readonly string[] = process.argv.slice(2)
       requestTimeoutMs: config.adapter.requestTimeoutMs,
     });
   } else {
+    process.stderr.write(
+      `[${SERVER_NAME}] Note: CLI mode does not listen on the .eext WebSocket bridge port; use --adapter ext for the editor plugin.\n`,
+    );
     const connection =
       config.adapter.mode === "stdio"
         ? { mode: "stdio" as const, cliPath: config.adapter.cliPath }

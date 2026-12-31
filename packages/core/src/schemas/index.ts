@@ -130,8 +130,36 @@ export const ExportMemoryInputSchema = z.object({
 
 // --- Domain 2: design.sch_edit & design.pcb_edit ---
 
-export const SchPrimitiveKindSchema = z.enum(["wire", "text", "rectangle", "circle", "arc", "polygon", "attribute", "bus"]);
-export const PcbPrimitiveKindSchema = z.enum(["line", "via", "pad", "arc", "string", "fill", "polyline", "region"]);
+export const SchPrimitiveKindSchema = z.enum([
+  "wire",
+  "text",
+  "rectangle",
+  "circle",
+  "arc",
+  "polygon",
+  "attribute",
+  "bus",
+  "pin",
+  "object",
+  "preview_generic_port",
+]);
+export const PcbPrimitiveKindSchema = z.enum([
+  "component",
+  "line",
+  "via",
+  "pad",
+  "arc",
+  "string",
+  "fill",
+  "polyline",
+  "region",
+  "pour",
+  "poured",
+  "attribute",
+  "dimension",
+  "image",
+  "object",
+]);
 
 export const SafeParamValue: z.ZodType<unknown> = z.unknown().superRefine((val, ctx) => {
   const res = isSafeJsonValue(val);
@@ -303,6 +331,7 @@ export interface ToolErrorEnvelope {
   readonly ok: false;
   readonly code:
     | "capability_disabled"
+    | "preview_disabled"
     | "cli_only_in_ext_mode"
     | "unknown_surface"
     | "session_not_user"

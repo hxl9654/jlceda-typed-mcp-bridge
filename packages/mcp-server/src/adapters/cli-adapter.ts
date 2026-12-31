@@ -2,7 +2,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import {
+  CAPABILITY_REGISTRY,
   evaluateSurface,
+  isCapabilityEnabled,
   scanRawJsCode,
   type CapabilityState,
   type CommitUnknownResult,
@@ -482,8 +484,9 @@ export class CliAdapter implements EdaAdapter {
       return {
         ok: false,
         code: decision.reason,
-        message: `Denied ${decision.surfaceKey}: ${decision.reason}`,
+        message: `Server policy denied ${decision.surfaceKey}: ${decision.reason}`,
         ...(decision.capability ? { capability: decision.capability } : {}),
+        details: { deniedBy: "server" },
       };
     }
     return (await this.callUpstream(name, args, decision.surfaceKey, options)) as AdapterResult<T>;
@@ -503,7 +506,8 @@ export class CliAdapter implements EdaAdapter {
       return {
         ok: false,
         code: "unknown_surface",
-        message: "Direct callCli('invoke') is blocked; use typed invokeEda()",
+        message: "Server policy denied cli:invoke:direct: direct callCli('invoke') is blocked; use typed invokeEda()",
+        details: { deniedBy: "server" },
       };
     }
 
@@ -515,8 +519,9 @@ export class CliAdapter implements EdaAdapter {
       return {
         ok: false,
         code: decision.reason,
-        message: `Denied ${decision.surfaceKey}: ${decision.reason}`,
+        message: `Server policy denied ${decision.surfaceKey}: ${decision.reason}`,
         ...(decision.capability ? { capability: decision.capability } : {}),
+        details: { deniedBy: "server" },
       };
     }
 
@@ -565,11 +570,23 @@ export class CliAdapter implements EdaAdapter {
       if (decision.recordUnknownHit) {
         this.audit.logUnknownHit({ surfaceKey: decision.surfaceKey, source: "adapter", reason: decision.reason });
       }
+      const hasStub = Boolean(getStaticEdaStub(namespace, method));
+      const isCritical = decision.capability ? CAPABILITY_REGISTRY[decision.capability].riskLevel === "critical" : false;
+      const capEnabled = decision.capability ? isCapabilityEnabled(this.capabilities, decision.capability) : false;
+      const denyHint =
+        decision.reason === "preview_disabled" && decision.capability && hasStub && !isCritical
+          ? capEnabled
+            ? ` (blocked by MCP server: ask the user to enable allowPreview: true / --allow-preview if intended; "${decision.capability}" is already enabled)`
+            : ` (blocked by MCP server: ask the user to enable allowPreview: true / --allow-preview AND "${decision.capability}" if intended)`
+          : decision.reason === "capability_disabled" && decision.capability && hasStub && !isCritical
+            ? ` (blocked by MCP server: ask the user to enable "${decision.capability}" in server config/preset if intended)`
+            : "";
       return {
         ok: false,
         code: decision.reason,
-        message: `Denied ${decision.surfaceKey}: ${decision.reason}`,
+        message: `Server policy denied ${decision.surfaceKey}: ${decision.reason}${denyHint}`,
         ...(decision.capability ? { capability: decision.capability } : {}),
+        details: { deniedBy: "server" },
       };
     }
 
@@ -633,8 +650,9 @@ export class CliAdapter implements EdaAdapter {
       return {
         ok: false,
         code: decision.reason,
-        message: `Denied escape.raw_invoke: ${decision.reason}`,
+        message: `Server policy denied escape.raw_invoke: ${decision.reason}`,
         ...(decision.capability ? { capability: decision.capability } : {}),
+        details: { deniedBy: "server" },
       };
     }
 

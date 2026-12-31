@@ -118,10 +118,47 @@
       };
 
       let lastConfirmedNotifyOnDeny = true;
+      let lastConfirmedAllowPreview = false;
+      let lastConfirmedRememberToken = false;
+      let lastConfirmedAutoConnect = false;
+      const updateTokenPersistenceUi = (state) => {
+        const remember = Boolean(state && state.rememberToken === true);
+        const autoConn = remember && Boolean(state && state.autoConnect === true);
+        const hasSaved = Boolean(state && state.hasSavedToken === true);
+        const hasMem = Boolean(state && state.hasMemoryToken === true);
+        lastConfirmedRememberToken = remember;
+        lastConfirmedAutoConnect = autoConn;
+        el("rememberTokenToggle").checked = remember;
+        el("autoConnectToggle").checked = autoConn;
+        el("autoConnectToggle").disabled = !remember;
+        el("clearSavedTokenBtn").disabled = !hasSaved && !remember;
+        if (hasSaved && remember) {
+          el("tokenInput").placeholder = "留空直接使用已保存口令（填入新口令并连接成功会覆盖）";
+          el("tokenPersistenceNote").textContent = autoConn
+            ? "口令已在本机明文保存，下次启动将尝试自动连接（失败不弹窗）。"
+            : "口令已在本机明文保存；断开连接不会删除，如需彻底清除请点「清除已保存口令」。";
+        } else if (remember) {
+          el("tokenInput").placeholder = "粘贴口令（连接成功后将明文保存到本机扩展配置）";
+          el("tokenPersistenceNote").textContent = hasMem
+            ? "已开启记住口令；下次成功连接时将保存当前口令。"
+            : "已开启记住口令；填入并成功连接一次后将自动保存到本机。";
+        } else if (hasSaved && !remember) {
+          el("tokenInput").placeholder = "粘贴口令（检测到残留已保存口令，建议先清除）";
+          el("tokenPersistenceNote").textContent = "检测到本机仍有残留的已保存口令（当前未开启记住口令），请点击「清除已保存口令」彻底删除。";
+        } else if (hasMem) {
+          el("tokenInput").placeholder = "留空可沿用当前内存口令（默认不落盘）";
+          el("tokenPersistenceNote").textContent = "当前仅临时放在内存中，断开或重启编辑器后清空。";
+        } else {
+          el("tokenInput").placeholder = "粘贴口令（默认仅存内存不落盘；留空可沿用当前内存口令）";
+          el("tokenPersistenceNote").textContent = "当前未保存口令，仅临时放在内存中。";
+        }
+      };
       const updateLiveStatus = (state, opts) => {
         if (!state) return;
         const skipDenials = Boolean(opts && typeof opts.myDenialsGen === "number" && opts.myDenialsGen !== denialsGen);
         const skipNotifyToggle = Boolean(opts && typeof opts.myNotifyGen === "number" && opts.myNotifyGen !== notifyToggleGen);
+        const skipPreviewToggle = Boolean(opts && typeof opts.myPreviewGen === "number" && opts.myPreviewGen !== previewToggleGen);
+        const skipTokenOpts = Boolean(opts && typeof opts.myTokenOptsGen === "number" && opts.myTokenOptsGen !== tokenOptsGen);
         const patch = {
           instanceId: state.instanceId,
           connected: state.connected,
@@ -133,6 +170,13 @@
         };
         if (!skipDenials) patch.recentDenials = state.recentDenials;
         if (!skipNotifyToggle) patch.notifyOnDeny = state.notifyOnDeny;
+        if (!skipPreviewToggle && typeof state.allowPreview === "boolean") patch.allowPreview = state.allowPreview;
+        if (!skipTokenOpts) {
+          if (typeof state.rememberToken === "boolean") patch.rememberToken = state.rememberToken;
+          if (typeof state.autoConnect === "boolean") patch.autoConnect = state.autoConnect;
+          if (typeof state.hasSavedToken === "boolean") patch.hasSavedToken = state.hasSavedToken;
+          if (typeof state.hasMemoryToken === "boolean") patch.hasMemoryToken = state.hasMemoryToken;
+        }
         currentState = Object.assign({}, currentState || {}, patch);
         el("statusDot").className = state.connected ? "status-dot on" : "status-dot";
         const activePresetKey = state.activePreset || state.configuredPreset;
@@ -166,6 +210,13 @@
         if (!skipNotifyToggle && typeof state.notifyOnDeny === "boolean") {
           lastConfirmedNotifyOnDeny = state.notifyOnDeny;
           el("notifyOnDenyToggle").checked = state.notifyOnDeny;
+        }
+        if (!skipPreviewToggle && typeof state.allowPreview === "boolean") {
+          lastConfirmedAllowPreview = state.allowPreview;
+          el("allowPreviewToggle").checked = state.allowPreview;
+        }
+        if (!skipTokenOpts) {
+          updateTokenPersistenceUi(currentState);
         }
       };
 
@@ -246,40 +297,19 @@
         }
       };
 
-      const confirmCriticalSave = (criticalCaps) => {
+      const runCountdownModal = (opts) => {
         if (isConfirmingCritical) return Promise.resolve(false);
         isConfirmingCritical = true;
         return new Promise((resolve) => {
-          const modal = el("criticalModal");
-          const list = el("criticalModalList");
-          const okBtn = el("criticalConfirmBtn");
-          const cancelBtn = el("criticalCancelBtn");
+          const modal = el(opts.modalId);
+          const okBtn = el(opts.okBtnId);
+          const cancelBtn = el(opts.cancelBtnId);
           const prevFocus = document.activeElement;
-          list.textContent = "";
-          for (const cap of criticalCaps) {
-            const zh = own(CAP_TEXT_ZH, cap.id);
-            const li = document.createElement("li");
-            const name = document.createElement("strong");
-            name.textContent = (zh ? zh[0] : cap.id) + " ";
-            const badge = document.createElement("span");
-            badge.className = "badge critical";
-            badge.textContent = "极高风险";
-            const idBadge = document.createElement("span");
-            idBadge.className = "badge cap-id";
-            idBadge.textContent = cap.id;
-            const desc = document.createElement("div");
-            desc.className = "note";
-            desc.textContent = zh ? zh[1] : cap.description;
-            li.appendChild(name);
-            li.appendChild(badge);
-            li.appendChild(idBadge);
-            li.appendChild(desc);
-            list.appendChild(li);
-          }
+          const baseLabel = opts.confirmLabel;
           let left = 3;
           okBtn.disabled = true;
-          okBtn.textContent = "确认开启（" + left + "s）";
-          el("saveCapsBtn").disabled = true;
+          okBtn.textContent = baseLabel + "（" + left + "s）";
+          if (opts.onOpen) opts.onOpen();
           setBackgroundInert(true);
           if (criticalTimer) clearInterval(criticalTimer);
 
@@ -312,12 +342,12 @@
             cancelBtn.onclick = null;
             modal.className = "modal-backdrop";
             setBackgroundInert(false);
-            el("saveCapsBtn").disabled = false;
+            if (opts.onClose) opts.onClose();
             isConfirmingCritical = false;
             if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === "function") {
               try { prevFocus.focus(); } catch {}
-            } else {
-              try { el("saveCapsBtn").focus(); } catch {}
+            } else if (opts.fallbackFocusId) {
+              try { el(opts.fallbackFocusId).focus(); } catch {}
             }
             resolve(accepted);
           };
@@ -328,9 +358,9 @@
               clearInterval(criticalTimer);
               criticalTimer = null;
               okBtn.disabled = false;
-              okBtn.textContent = "确认开启";
+              okBtn.textContent = baseLabel;
             } else {
-              okBtn.textContent = "确认开启（" + left + "s）";
+              okBtn.textContent = baseLabel + "（" + left + "s）";
             }
           }, 1000);
           okBtn.onclick = () => cleanup(true);
@@ -340,3 +370,49 @@
           cancelBtn.focus();
         });
       };
+
+      const confirmCriticalSave = (criticalCaps) => {
+        if (isConfirmingCritical) return Promise.resolve(false);
+        const list = el("criticalModalList");
+        list.textContent = "";
+        for (const cap of criticalCaps) {
+          const zh = own(CAP_TEXT_ZH, cap.id);
+          const li = document.createElement("li");
+          const name = document.createElement("strong");
+          name.textContent = (zh ? zh[0] : cap.id) + " ";
+          const badge = document.createElement("span");
+          badge.className = "badge critical";
+          badge.textContent = "极高风险";
+          const idBadge = document.createElement("span");
+          idBadge.className = "badge cap-id";
+          idBadge.textContent = cap.id;
+          const desc = document.createElement("div");
+          desc.className = "note";
+          desc.textContent = zh ? zh[1] : cap.description;
+          li.appendChild(name);
+          li.appendChild(badge);
+          li.appendChild(idBadge);
+          li.appendChild(desc);
+          list.appendChild(li);
+        }
+        return runCountdownModal({
+          modalId: "criticalModal",
+          okBtnId: "criticalConfirmBtn",
+          cancelBtnId: "criticalCancelBtn",
+          confirmLabel: "确认开启",
+          fallbackFocusId: "saveCapsBtn",
+          onOpen: () => { el("saveCapsBtn").disabled = true; },
+          onClose: () => { el("saveCapsBtn").disabled = false; },
+        });
+      };
+
+      const confirmRememberToken = () =>
+        runCountdownModal({
+          modalId: "rememberTokenModal",
+          okBtnId: "rememberTokenConfirmBtn",
+          cancelBtnId: "rememberTokenCancelBtn",
+          confirmLabel: "确认记住口令",
+          fallbackFocusId: "rememberTokenToggle",
+          onOpen: () => { el("rememberTokenToggle").disabled = true; },
+          onClose: () => { el("rememberTokenToggle").disabled = false; },
+        });

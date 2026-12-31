@@ -1,11 +1,15 @@
 import type { CapabilityOverrides, PresetName } from "@jlceda-typed-mcp/core/browser";
 import {
   canonicalOverridesKey,
-  persistConfig,
+  hasSavedToken,
+  persistSavedToken,
   readConfig,
+  readConfigStrict,
+  readSavedToken,
   runSerializedConfigWrite,
   sanitizeOverrides,
 } from "./config-store.js";
+import { configureBridgeWithDeps, showBridgeStatusWithDeps } from "./bridge-dialogs.js";
 import { clearDenials, getRecentDenials, recordDenial, replaceRecentDenials } from "./denials.js";
 import { cancelCtrlBusTask, ensureCtrlSubscribed as subscribeCtrlBus, publishCtrl, type ValidatedCtrlEvent } from "./ctrl-bus.js";
 import { InEditorDispatcher, type EdaLike } from "./dispatcher.js";
@@ -16,13 +20,11 @@ import {
   INSTANCE_WS_ID,
   ONBOARDING_KEY,
   SETTINGS_IFRAME_ID,
-  detectEdaEnvironment,
   getGlobalEda,
   isLoopbackWsUrl,
   notify,
-  presetLabelZh,
+  probeExternalInteraction,
   promptInputDialog,
-  sanitizeDisplayToken,
   validateAuthToken,
   type BridgeStoredConfig,
 } from "./runtime.js";
@@ -34,6 +36,12 @@ import {
 
 export { isLoopbackWsUrl, type BridgeStoredConfig };
 
+const CONNECT_ERR_AUTH_FAILED = "MCP 桥接口令校验失败，请检查口令是否与本地服务一致。";
+const CONNECT_ERR_SEND_FAILED = "MCP 桥接发送认证消息失败。";
+const CONNECT_ERR_AUTH_TIMEOUT = "MCP 桥接认证超时，请检查口令与本机服务状态后重试。";
+const CONNECT_ERR_CONN_TIMEOUT =
+  "MCP 桥接连接或认证超时，请确认转接程序已以 --adapter ext 模式启动，并检查地址、口令及「允许外部交互」设置后重试。";
+
 let wsDispatcher: InEditorDispatcher | undefined;
 let extApiDispatcher: InEditorDispatcher | undefined;
 let isConnected = false;
@@ -41,9 +49,11 @@ let sessionToken: string | undefined;
 let activeBridgeUrl: string | undefined;
 let activePreset: PresetName | undefined;
 let activeOverridesKey: string | undefined;
+let lastConnectError: string | undefined;
 let connectionGen = 0;
 let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
 let autoOpenTimer: ReturnType<typeof setTimeout> | undefined;
+let autoConnectTimer: ReturnType<typeof setTimeout> | undefined;
 let activationGen = 0;
 let peerBridgeState:
   | {
@@ -68,40 +78,77 @@ function broadcastOwnerStatus(edaObj: EdaLike, isSnapshot = false): void {
   });
 }
 
+function clearAutoConnectTimer(): void {
+  if (autoConnectTimer) {
+    clearTimeout(autoConnectTimer);
+    autoConnectTimer = undefined;
+  }
+}
+
+function tryHotReloadDispatcher(
+  edaObj: EdaLike,
+  next: { bridgeUrl: string; preset: PresetName; overridesKey: string },
+): boolean {
+  if (!isConnected || !wsDispatcher || activeBridgeUrl !== next.bridgeUrl) return false;
+  // Single strict read: fail closed to disconnect on missing/corrupt/throwing storage instead of DEFAULT_CONFIG ("review").
+  const latest = readConfigStrict(edaObj);
+  if (!latest) return false;
+  const latestKey = canonicalOverridesKey(latest.overrides, latest.allowPreview === true);
+  if (latest.bridgeUrl !== next.bridgeUrl || latest.preset !== next.preset || latestKey !== next.overridesKey) {
+    return false;
+  }
+  wsDispatcher = new InEditorDispatcher({
+    eda: edaObj,
+    preset: latest.preset,
+    allowPreview: latest.allowPreview === true,
+    ...(latest.overrides ? { overrides: latest.overrides } : {}),
+  });
+  activePreset = latest.preset;
+  activeOverridesKey = latestKey;
+  broadcastOwnerStatus(edaObj);
+  return true;
+}
+
+function applyReconfigureTarget(
+  edaObj: EdaLike,
+  next: { bridgeUrl: string; preset: PresetName; overridesKey: string },
+  isLocalInitiator: boolean,
+): void {
+  const localMismatch = Boolean(
+    (activeBridgeUrl && activeBridgeUrl !== next.bridgeUrl) ||
+      (activePreset && activePreset !== next.preset) ||
+      (activeOverridesKey !== undefined && activeOverridesKey !== next.overridesKey),
+  );
+  if (peerBridgeState && peerBridgeState.activeUrl !== next.bridgeUrl) {
+    peerBridgeState = undefined;
+  }
+  if (localMismatch) {
+    if (!tryHotReloadDispatcher(edaObj, next)) {
+      const wasConnected = isConnected;
+      closeSocketQuietly(edaObj, "reconfigured");
+      resetConnectionState();
+      if (wasConnected) {
+        publishCtrl(edaObj, { type: "status_sync", connected: false });
+      }
+    }
+  } else if (isLocalInitiator && !wsDispatcher) {
+    connectionGen += 1;
+  }
+}
+
 function handleCtrlEvent(edaObj: EdaLike, event: ValidatedCtrlEvent): void {
   switch (event.type) {
     case "disconnect":
+      clearAutoConnectTimer();
       peerBridgeState = undefined;
       if (wsDispatcher || isConnected) {
         closeSocketQuietly(edaObj, event.reason);
       }
       resetConnectionState();
       return;
-    case "reconfigure_check": {
-      const localMismatch = Boolean(
-        (activeBridgeUrl && activeBridgeUrl !== event.bridgeUrl) ||
-          (activePreset && activePreset !== event.preset) ||
-          (activeOverridesKey !== undefined && activeOverridesKey !== event.overridesKey),
-      );
-      const peerMismatch = Boolean(
-        peerBridgeState &&
-          (peerBridgeState.activeUrl !== event.bridgeUrl ||
-            peerBridgeState.activePreset !== event.preset ||
-            peerBridgeState.activeOverridesKey !== event.overridesKey),
-      );
-      if (peerMismatch) {
-        peerBridgeState = undefined;
-      }
-      if (localMismatch) {
-        const wasConnected = isConnected;
-        closeSocketQuietly(edaObj, "reconfigured");
-        resetConnectionState();
-        if (wasConnected) {
-          publishCtrl(edaObj, { type: "status_sync", connected: false });
-        }
-      }
+    case "reconfigure_check":
+      applyReconfigureTarget(edaObj, event, false);
       return;
-    }
     case "denials_sync":
       replaceRecentDenials(event.denials);
       return;
@@ -171,6 +218,7 @@ function resetConnectionState(): void {
   activeBridgeUrl = undefined;
   activePreset = undefined;
   activeOverridesKey = undefined;
+  lastConnectError = undefined;
 }
 
 function closeSocketQuietly(edaObj: EdaLike, reason: string): void {
@@ -186,6 +234,7 @@ function safeWsSend(
   payload: unknown,
   gen: number,
   failToast?: string,
+  onSendFail?: () => void,
 ): boolean {
   if (gen !== connectionGen) return false;
   let encoded: string;
@@ -201,6 +250,7 @@ function safeWsSend(
     const wasConnected = isConnected;
     closeSocketQuietly(edaObj, "send_unavailable");
     resetConnectionState();
+    onSendFail?.();
     if (wasConnected) {
       publishCtrl(edaObj, { type: "status_sync", connected: false });
     }
@@ -214,6 +264,7 @@ function safeWsSend(
     const wasConnected = isConnected;
     closeSocketQuietly(edaObj, "send_failed");
     resetConnectionState();
+    onSendFail?.();
     if (wasConnected) {
       publishCtrl(edaObj, { type: "status_sync", connected: false });
     }
@@ -226,30 +277,7 @@ function applyConfigReconfigure(
   edaObj: EdaLike,
   next: { bridgeUrl: string; preset: PresetName; overridesKey: string },
 ): void {
-  const localMismatch = Boolean(
-    (activeBridgeUrl && activeBridgeUrl !== next.bridgeUrl) ||
-      (activePreset && activePreset !== next.preset) ||
-      (activeOverridesKey !== undefined && activeOverridesKey !== next.overridesKey),
-  );
-  const peerMismatch = Boolean(
-    peerBridgeState &&
-      (peerBridgeState.activeUrl !== next.bridgeUrl ||
-        peerBridgeState.activePreset !== next.preset ||
-        peerBridgeState.activeOverridesKey !== next.overridesKey),
-  );
-  if (peerMismatch) {
-    peerBridgeState = undefined;
-  }
-  if (localMismatch) {
-    const wasConnected = isConnected;
-    closeSocketQuietly(edaObj, "reconfigured");
-    resetConnectionState();
-    if (wasConnected) {
-      publishCtrl(edaObj, { type: "status_sync", connected: false });
-    }
-  } else if (!wsDispatcher) {
-    connectionGen += 1;
-  }
+  applyReconfigureTarget(edaObj, next, true);
   publishCtrl(edaObj, {
     type: "reconfigure_check",
     bridgeUrl: next.bridgeUrl,
@@ -262,21 +290,35 @@ function broadcastClearDenials(edaObj: EdaLike): void {
   publishCtrl(edaObj, { type: "clear_denials" });
 }
 
-async function connectBridgeInternal(tokenOverride?: string): Promise<{ ok: boolean; error?: string }> {
+async function connectBridgeInternal(
+  tokenOverride?: string,
+  options?: { silent?: boolean },
+): Promise<{ ok: boolean; error?: string }> {
+  clearAutoConnectTimer();
+  const silent = Boolean(options?.silent);
   const edaObj = getGlobalEda();
   ensureCtrlSubscribed(edaObj);
+  const notifyErr = (msg: string): void => {
+    if (!silent) notify(edaObj, msg);
+  };
   let cfg = readConfig(edaObj);
 
-  if (!isLoopbackWsUrl(cfg.bridgeUrl)) {
+  const failConnect = (reason: string, error: string): { ok: false; error: string } => {
     const wasConnected = isConnected;
-    closeSocketQuietly(edaObj, "non_loopback_refused");
+    closeSocketQuietly(edaObj, reason);
     resetConnectionState();
     if (wasConnected) {
       publishCtrl(edaObj, { type: "status_sync", connected: false });
     }
-    const error = "已拒绝非本机或无效的连接地址（仅允许不含凭据、查询参数与片段的回环 ws:// / wss:// 地址）。";
-    notify(edaObj, error);
+    notifyErr(error);
     return { ok: false, error };
+  };
+
+  if (!isLoopbackWsUrl(cfg.bridgeUrl)) {
+    return failConnect(
+      "non_loopback_refused",
+      "已拒绝非本机或无效的连接地址（仅允许不含凭据、查询参数与片段的回环 ws:// / wss:// 地址）。",
+    );
   }
 
   // Validate explicit tokenOverride BEFORE bumping connectionGen so an invalid retry never bricks an active socket.
@@ -284,18 +326,18 @@ async function connectBridgeInternal(tokenOverride?: string): Promise<{ ok: bool
   if (trimmedOverride) {
     const tokenErr = validateAuthToken(trimmedOverride);
     if (tokenErr) {
-      notify(edaObj, tokenErr);
+      notifyErr(tokenErr);
       return { ok: false, error: tokenErr };
     }
   }
 
   // Reserve a generation slot before awaiting user dialog so concurrent connect attempts do not race.
   const dialogGen = ++connectionGen;
-  let token = trimmedOverride ?? sessionToken;
-  if (!token && typeof edaObj.sys_Dialog?.showInputDialog === "function") {
+  let token = trimmedOverride ?? sessionToken ?? (cfg.rememberToken === true ? readSavedToken(edaObj) : undefined);
+  if (!token && !silent && typeof edaObj.sys_Dialog?.showInputDialog === "function") {
     const entered = await promptInputDialog(
       edaObj,
-      "请输入连接口令（至少 16 位；仅临时放在内存中，不会保存到硬盘）：",
+      "请输入连接口令（至少 16 位；默认仅临时放在内存中）：",
       "连接 AI 助手",
       "password",
     );
@@ -312,37 +354,17 @@ async function connectBridgeInternal(tokenOverride?: string): Promise<{ ok: bool
   // Re-read config after awaiting user input so mid-dialog edits cannot connect with stale settings.
   cfg = readConfig(edaObj);
   if (!isLoopbackWsUrl(cfg.bridgeUrl)) {
-    const wasConnected = isConnected;
-    closeSocketQuietly(edaObj, "non_loopback_refused");
-    resetConnectionState();
-    if (wasConnected) {
-      publishCtrl(edaObj, { type: "status_sync", connected: false });
-    }
-    const error = "已拒绝非本机或无效的连接地址（仅允许不含凭据、查询参数与片段的回环 ws:// / wss:// 地址）。";
-    notify(edaObj, error);
-    return { ok: false, error };
+    return failConnect(
+      "non_loopback_refused",
+      "已拒绝非本机或无效的连接地址（仅允许不含凭据、查询参数与片段的回环 ws:// / wss:// 地址）。",
+    );
   }
   if (!token) {
-    const wasConnected = isConnected;
-    closeSocketQuietly(edaObj, "token_missing");
-    resetConnectionState();
-    if (wasConnected) {
-      publishCtrl(edaObj, { type: "status_sync", connected: false });
-    }
-    const error = "已取消连接：必须填写连接口令（至少 16 位）。";
-    notify(edaObj, error);
-    return { ok: false, error };
+    return failConnect("token_missing", "已取消连接：必须填写连接口令（至少 16 位）。");
   }
   const tokenErr = validateAuthToken(token);
   if (tokenErr) {
-    const wasConnected = isConnected;
-    closeSocketQuietly(edaObj, "token_invalid");
-    resetConnectionState();
-    if (wasConnected) {
-      publishCtrl(edaObj, { type: "status_sync", connected: false });
-    }
-    notify(edaObj, tokenErr);
-    return { ok: false, error: tokenErr };
+    return failConnect("token_invalid", tokenErr);
   }
 
   // Always tear down any prior local socket (using per-instance INSTANCE_WS_ID) and clear old fields
@@ -367,10 +389,11 @@ async function connectBridgeInternal(tokenOverride?: string): Promise<{ ok: bool
   sessionToken = token;
   activeBridgeUrl = cfg.bridgeUrl;
   activePreset = cfg.preset;
-  activeOverridesKey = canonicalOverridesKey(cfg.overrides);
+  activeOverridesKey = canonicalOverridesKey(cfg.overrides, cfg.allowPreview === true);
   const dispatcher = new InEditorDispatcher({
     eda: edaObj,
     preset: cfg.preset,
+    allowPreview: cfg.allowPreview === true,
     ...(cfg.overrides ? { overrides: cfg.overrides } : {}),
   });
   wsDispatcher = dispatcher;
@@ -385,7 +408,7 @@ async function connectBridgeInternal(tokenOverride?: string): Promise<{ ok: bool
       INSTANCE_WS_ID,
       cfg.bridgeUrl,
       async (event: MessageEvent) => {
-        if (gen !== connectionGen || wsDispatcher !== dispatcher) {
+        if (gen !== connectionGen || !wsDispatcher) {
           return;
         }
         try {
@@ -398,34 +421,46 @@ async function connectBridgeInternal(tokenOverride?: string): Promise<{ ok: bool
           if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
           const msg = parsed as Record<string, unknown>;
           if (msg.type === "auth_ok") {
+            if (isConnected) return;
             clearHandshakeTimer();
             isConnected = true;
+            lastConnectError = undefined;
             peerBridgeState = undefined;
             broadcastOwnerStatus(edaObj);
             const presetZh = cfg.preset === "standard" ? "常规编辑" : cfg.preset === "strict" ? "全部关闭" : "只读";
-            notify(edaObj, `MCP 桥接已连接（${presetZh}模式）。`);
+            notify(edaObj, `MCP 桥接已${silent ? "自动" : ""}连接（${presetZh}模式）。`);
+            await runSerializedConfigWrite(async () => {
+              if (gen !== connectionGen || !wsDispatcher || !isConnected) return false;
+              if (readConfig(edaObj).rememberToken !== true) return false;
+              return await persistSavedToken(edaObj, token);
+            });
             return;
           }
           if (msg.type === "auth_error" || msg.type === "error") {
             const wasConnected = isConnected;
             closeSocketQuietly(edaObj, "auth_failed");
             resetConnectionState();
+            lastConnectError = CONNECT_ERR_AUTH_FAILED;
             if (wasConnected) {
               publishCtrl(edaObj, { type: "status_sync", connected: false });
             }
-            notify(edaObj, "MCP 桥接口令校验失败，请检查口令是否与本地服务一致。");
+            notifyErr(CONNECT_ERR_AUTH_FAILED);
             return;
           }
           if (!isConnected) {
             return;
           }
           if (msg.type === "invoke" && typeof msg.id === "string" && typeof msg.namespace === "string" && typeof msg.method === "string") {
-            const res = await dispatcher.dispatch({
+            const currentDisp = wsDispatcher;
+            if (!currentDisp) return;
+            const res = await currentDisp.dispatch({
               namespace: msg.namespace,
               method: msg.method,
               args: (msg.args && typeof msg.args === "object" && !Array.isArray(msg.args) ? msg.args : {}) as Record<string, unknown>,
             });
-            if (gen !== connectionGen || wsDispatcher !== dispatcher) {
+            // Only drop the reply if the socket was closed/reconnected; after an in-place
+            // permission hot-reload the already-executed result must still return to avoid 30s commitUnknown.
+            if (gen !== connectionGen || !wsDispatcher || !isConnected) {
               return;
             }
             if (!res.ok) {
@@ -468,15 +503,25 @@ async function connectBridgeInternal(tokenOverride?: string): Promise<{ ok: bool
             environment: dispatcher.detectEnvironment(),
           },
           gen,
-          "MCP 桥接发送认证消息失败。",
+          silent ? undefined : CONNECT_ERR_SEND_FAILED,
+          () => {
+            lastConnectError = CONNECT_ERR_SEND_FAILED;
+          },
         );
+        if (!ok && gen === connectionGen && !isConnected) {
+          closeSocketQuietly(edaObj, "send_failed");
+          resetConnectionState();
+          lastConnectError = CONNECT_ERR_SEND_FAILED;
+          return;
+        }
         if (ok && gen === connectionGen && wsDispatcher === dispatcher && !isConnected) {
           clearHandshakeTimer();
           handshakeTimer = setTimeout(() => {
             if (gen !== connectionGen || wsDispatcher !== dispatcher || isConnected) return;
             closeSocketQuietly(edaObj, "auth_timeout");
             resetConnectionState();
-            notify(edaObj, "MCP 桥接认证超时，请检查口令与本机服务状态后重试。");
+            lastConnectError = CONNECT_ERR_AUTH_TIMEOUT;
+            notifyErr(CONNECT_ERR_AUTH_TIMEOUT);
           }, HANDSHAKE_TIMEOUT_MS);
         }
       },
@@ -490,7 +535,8 @@ async function connectBridgeInternal(tokenOverride?: string): Promise<{ ok: bool
         if (gen !== connectionGen || wsDispatcher !== dispatcher || isConnected) return;
         closeSocketQuietly(edaObj, "auth_timeout");
         resetConnectionState();
-        notify(edaObj, "MCP 桥接连接或认证超时，请检查服务地址、口令及「允许外部交互」设置后重试。");
+        lastConnectError = CONNECT_ERR_CONN_TIMEOUT;
+        notifyErr(CONNECT_ERR_CONN_TIMEOUT);
       }, HANDSHAKE_TIMEOUT_MS);
     }
     return { ok: true };
@@ -507,7 +553,7 @@ async function connectBridgeInternal(tokenOverride?: string): Promise<{ ok: bool
         : /外部交互|external\s*interaction|permission|forbidden|not\s*allowed|blocked|无权限|未授权|未启用|禁止/i.test(rawMsg)
           ? "连接初始化失败：请前往「高级 → 扩展管理器 → 已安装」找到本插件，勾选「允许外部交互」后重试。"
           : "连接初始化失败：请确认已开启「允许外部交互」，或检查服务地址是否有效。";
-    notify(edaObj, error);
+    notifyErr(error);
     return { ok: false, error };
   }
 }
@@ -517,6 +563,7 @@ export async function connectBridge(tokenOverride?: string): Promise<void> {
 }
 
 export function disconnectBridge(): void {
+  clearAutoConnectTimer();
   const edaObj = getGlobalEda();
   ensureCtrlSubscribed(edaObj);
   peerBridgeState = undefined;
@@ -528,87 +575,20 @@ export function disconnectBridge(): void {
     resetConnectionState();
     publishCtrl(edaObj, { type: "disconnect", reason: "user_disconnect" });
   }
-  notify(edaObj, "已断开 MCP 桥接并清空内存口令。");
+  notify(
+    edaObj,
+    hasSavedToken(edaObj)
+      ? "已断开 MCP 桥接（已保留本机记住的口令；如需彻底删除请在设置面板点击「清除已保存口令」）。"
+      : "已断开 MCP 桥接并清空内存口令。",
+  );
 }
 
 export function showBridgeStatus(): void {
-  const edaObj = getGlobalEda();
-  ensureCtrlSubscribed(edaObj);
-  const cfg = readConfig(edaObj);
-  const live = settingsRpcDeps.getLiveSnapshot();
-  const env = live.environment ?? detectEdaEnvironment(edaObj);
-  const overrideSummary = cfg.overrides
-    ? Object.entries(cfg.overrides)
-        .map(([k, v]) => `${k}=${v}`)
-        .join(", ")
-    : "（无）";
-  const envLabel = env ? `${env.isWeb ? "网页版" : "桌面版"}（${env.hasFileSystem ? "支持本地文件" : "仅网页内存模式"}）` : "未知（未连接）";
-  const summary =
-    `连接状态：${live.isConnected ? "已连接" : "未连接"}\n` +
-    `配置地址：${sanitizeDisplayToken(cfg.bridgeUrl, 256)}\n` +
-    `配置模式：${presetLabelZh(cfg.preset)}（扩展插件模式，仅桌面命令行功能自动停用）\n` +
-    (live.isConnected ? `当前地址：${sanitizeDisplayToken(live.activeBridgeUrl ?? "（无）", 256)}\n当前模式：${presetLabelZh(live.activePreset)}\n` : "") +
-    `单项覆盖：${overrideSummary}\n` +
-    `运行环境：${envLabel}`;
-  edaObj.sys_MessageBox?.showInformationMessage?.(summary, "MCP 桥接状态");
+  showBridgeStatusWithDeps(settingsRpcDeps);
 }
 
 export async function configureBridge(): Promise<void> {
-  const edaObj = getGlobalEda();
-  ensureCtrlSubscribed(edaObj);
-  const current = readConfig(edaObj);
-  const nextUrl = await promptInputDialog(
-    edaObj,
-    "请输入本机配套服务地址（默认 ws://127.0.0.1:8765/bridge/ws，不可包含账号密码或查询参数）：",
-    "配置本机服务地址",
-    "text",
-    current.bridgeUrl,
-  );
-  if (typeof nextUrl !== "string" || !nextUrl.trim()) return;
-  const trimmedUrl = nextUrl.trim();
-  if (!isLoopbackWsUrl(trimmedUrl)) {
-    notify(edaObj, "仅允许不含凭据、查询参数与片段的本机地址（127.0.0.1 / ::1 / localhost）。");
-    return;
-  }
-  const nextPresetRaw = await promptInputDialog(
-    edaObj,
-    "请输入权限预设：review（只读默认）| standard（常规编辑）| strict（全部关闭）：",
-    "配置权限预设",
-    "text",
-    current.preset,
-  );
-  if (typeof nextPresetRaw !== "string" || !nextPresetRaw.trim()) {
-    notify(edaObj, "已取消修改模式，原有配置未变动。");
-    return;
-  }
-  const trimmedPreset = nextPresetRaw.trim();
-  if (trimmedPreset !== "review" && trimmedPreset !== "standard" && trimmedPreset !== "strict") {
-    notify(edaObj, `不支持的模式“${sanitizeDisplayToken(trimmedPreset, 32)}”，仅允许 review、standard 或 strict，配置未变动。`);
-    return;
-  }
-  const preset: PresetName = trimmedPreset;
-  const saved = await runSerializedConfigWrite(async () => {
-    const latest = readConfig(edaObj);
-    const ok = await persistConfig(edaObj, {
-      bridgeUrl: trimmedUrl,
-      preset,
-      notifyOnDeny: latest.notifyOnDeny !== false,
-      ...(latest.overrides ? { overrides: latest.overrides } : {}),
-    });
-    if (!ok) return false;
-    const latestOverridesKey = canonicalOverridesKey(latest.overrides);
-    applyConfigReconfigure(edaObj, {
-      bridgeUrl: trimmedUrl,
-      preset,
-      overridesKey: latestOverridesKey,
-    });
-    return true;
-  });
-  if (!saved) {
-    notify(edaObj, "保存 MCP 桥接配置失败，请检查编辑器存储权限。");
-    return;
-  }
-  notify(edaObj, `已保存 MCP 桥接配置：${trimmedUrl}（${presetLabelZh(preset)}）。`);
+  await configureBridgeWithDeps(settingsRpcDeps);
 }
 
 /**
@@ -616,10 +596,9 @@ export async function configureBridge(): Promise<void> {
  * WARNING: JLCEDA Pro does not authenticate callers of `sys_ExternalApi`; any installed
  * extension can invoke registered handlers. Keep isolated from WS bridge state.
  */
-export function registerExternalApi(preset: PresetName = "review", overrides: CapabilityOverrides = {}): void {
+export function registerExternalApi(preset: PresetName = "review", overrides: CapabilityOverrides = {}, allowPreview = false): void {
   const edaObj = getGlobalEda();
-  const cleanOverrides = sanitizeOverrides(overrides) ?? {};
-  const dispatcher = new InEditorDispatcher({ eda: edaObj, preset, overrides: cleanOverrides });
+  const dispatcher = new InEditorDispatcher({ eda: edaObj, preset, overrides: sanitizeOverrides(overrides) ?? {}, allowPreview });
   extApiDispatcher = dispatcher;
   edaObj.sys_ExternalApi?.register?.(
     EXT_API_NAMESPACE,
@@ -643,6 +622,7 @@ const settingsRpcDeps: SettingsRpcDeps = {
         activePreset,
         activeOverridesKey,
         environment: env,
+        lastConnectError: undefined,
       };
     }
     if (peerBridgeState?.connected) {
@@ -652,6 +632,7 @@ const settingsRpcDeps: SettingsRpcDeps = {
         activePreset: peerBridgeState.activePreset,
         activeOverridesKey: peerBridgeState.activeOverridesKey,
         environment: env,
+        lastConnectError: undefined,
       };
     }
     return {
@@ -660,7 +641,13 @@ const settingsRpcDeps: SettingsRpcDeps = {
       activePreset,
       activeOverridesKey,
       environment: env,
+      lastConnectError,
     };
+  },
+  getHasMemoryToken: () => Boolean(sessionToken),
+  getSessionTokenForPersistence: () => (isConnected ? sessionToken : undefined),
+  clearMemoryTokenIfIdle: () => {
+    if (!isConnected && !wsDispatcher) sessionToken = undefined;
   },
   applyConfigReconfigure,
   broadcastClearDenials,
@@ -715,6 +702,25 @@ export function activate(): void {
           .catch(() => {});
       }, 800);
     }
+    const cfg = readConfig(edaObj);
+    if (
+      cfg.rememberToken &&
+      cfg.autoConnect &&
+      hasSavedToken(edaObj) &&
+      isLoopbackWsUrl(cfg.bridgeUrl) &&
+      probeExternalInteraction(edaObj) !== false
+    ) {
+      if (autoConnectTimer) clearTimeout(autoConnectTimer);
+      autoConnectTimer = setTimeout(() => {
+        autoConnectTimer = undefined;
+        if (myActivationGen !== activationGen || isConnected || wsDispatcher || peerBridgeState?.connected) return;
+        const latest = readConfig(edaObj);
+        if (!latest.rememberToken || !latest.autoConnect || !isLoopbackWsUrl(latest.bridgeUrl)) return;
+        const savedToken = readSavedToken(edaObj);
+        if (!savedToken || probeExternalInteraction(edaObj) === false) return;
+        void connectBridgeInternal(savedToken, { silent: true }).catch(() => {});
+      }, 1200 + Math.floor(Math.random() * 800));
+    }
   } catch {
     // Ignore if eda global is unavailable during standalone module import
   }
@@ -726,6 +732,7 @@ export function deactivate(): void {
     clearTimeout(autoOpenTimer);
     autoOpenTimer = undefined;
   }
+  clearAutoConnectTimer();
   clearHandshakeTimer();
   try {
     const edaObj = getGlobalEda();

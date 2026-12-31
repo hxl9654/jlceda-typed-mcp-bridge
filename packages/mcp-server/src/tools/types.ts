@@ -141,6 +141,7 @@ export function jsonError(envelope: ToolErrorEnvelope): ToolCallOutput {
 
 const POLICY_ERROR_CODES: ReadonlySet<string> = new Set([
   "capability_disabled",
+  "preview_disabled",
   "cli_only_in_ext_mode",
   "unknown_surface",
   "session_not_user",
@@ -231,7 +232,8 @@ export async function executeToolDef(
       ok: false,
       code: "capability_disabled",
       capability: def.capability,
-      message: `Tool "${def.name}" requires capability "${def.capability}", which is disabled.`,
+      message: `Server policy denied tool "${def.name}": requires capability "${def.capability}", which is disabled on the MCP server.`,
+      details: { deniedBy: "server" },
     });
   }
 

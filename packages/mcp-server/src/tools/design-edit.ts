@@ -20,7 +20,20 @@ function mutOpts(input: Record<string, unknown>): {
 }
 
 // 1. eda_sch_edit (design.sch_edit)
-const SchKindEnum = z.enum(["component", "wire", "text", "rectangle", "circle", "arc", "polygon", "attribute", "bus"]);
+const SchKindEnum = z.enum([
+  "component",
+  "wire",
+  "text",
+  "rectangle",
+  "circle",
+  "arc",
+  "polygon",
+  "attribute",
+  "bus",
+  "pin",
+  "object",
+  "preview_generic_port",
+]);
 const SchEditShape = {
   session: SessionReq,
   action: z.enum([
@@ -32,6 +45,26 @@ const SchEditShape = {
     "create_net_flag",
     "create_net_port",
     "create_short_circuit_flag",
+    "create_net_label",
+    "auto_layout",
+    "auto_routing",
+    "source_pin_no_connect",
+    "source_component_add",
+    "source_add_net_flag",
+    "source_component_remove",
+    "source_remove_net_flag",
+    "source_component_replace",
+    "source_component_update_attr",
+    "source_add_net_label",
+    "source_remove_net_label",
+    "source_update_net_label",
+    "source_wire_remove",
+    "source_remove_pin_wires",
+    "source_remove_function_group",
+    "source_transform_function_group",
+    "create_cbb_symbol",
+    "place_cbb_sch_page",
+    "preview_apply_std_devices",
   ]),
   kind: SchKindEnum.optional(),
   primitiveId: z.string().min(1).max(128).optional(),
@@ -51,10 +84,57 @@ const SCH_NS_MAP: Record<string, string> = {
   polygon: "sch_PrimitivePolygon",
   attribute: "sch_PrimitiveAttribute",
   bus: "sch_PrimitiveBus",
+  pin: "sch_PrimitivePin",
+  object: "sch_PrimitiveObject",
+  preview_generic_port: "sch_PrimitiveGenericPort",
+};
+
+const SCH_ACTION_MAP: Record<string, [string, string]> = {
+  save: ["sch_Document", "save"],
+  create_component: ["sch_PrimitiveComponent", "create"],
+  create_net_flag: ["sch_PrimitiveComponent", "createNetFlag"],
+  create_net_port: ["sch_PrimitiveComponent", "createNetPort"],
+  create_short_circuit_flag: ["sch_PrimitiveComponent", "createShortCircuitFlag"],
+  create_net_label: ["sch_PrimitiveAttribute", "createNetLabel"],
+  auto_layout: ["sch_Document", "autoLayout"],
+  auto_routing: ["sch_Document", "autoRouting"],
+  source_pin_no_connect: ["sch_SourcePin", "setNoConnect"],
+  source_component_add: ["sch_SourcePrimitiveComponent", "add"],
+  source_add_net_flag: ["sch_SourcePrimitiveComponent", "addNetFlag"],
+  source_component_remove: ["sch_SourcePrimitiveComponent", "remove"],
+  source_remove_net_flag: ["sch_SourcePrimitiveComponent", "removeNetFlag"],
+  source_component_replace: ["sch_SourcePrimitiveComponent", "replace"],
+  source_component_update_attr: ["sch_SourcePrimitiveComponent", "updateAttribute"],
+  source_add_net_label: ["sch_SourcePrimitiveAttribute", "addNetLabel"],
+  source_remove_net_label: ["sch_SourcePrimitiveAttribute", "removeNetLabel"],
+  source_update_net_label: ["sch_SourcePrimitiveAttribute", "updateNetLabel"],
+  source_wire_remove: ["sch_SourcePrimitiveWire", "remove"],
+  source_remove_pin_wires: ["sch_SourcePrimitiveWire", "removePinWires"],
+  source_remove_function_group: ["sch_SourceDocument", "removeFunctionGroup"],
+  source_transform_function_group: ["sch_SourceDocument", "transformFunctionGroup"],
+  create_cbb_symbol: ["sch_PrimitiveComponent", "createCbbSymbol"],
+  place_cbb_sch_page: ["sch_PrimitiveComponent", "placeCbbSchematicPage"],
+  preview_apply_std_devices: ["sys_DeviceStandardization", "applyDevices"],
 };
 
 // 2. eda_pcb_primitive (design.pcb_edit)
-const PcbKindEnum = z.enum(["line", "via", "pad", "arc", "string", "fill", "polyline", "region"]);
+const PcbKindEnum = z.enum([
+  "component",
+  "line",
+  "via",
+  "pad",
+  "arc",
+  "string",
+  "fill",
+  "polyline",
+  "region",
+  "pour",
+  "poured",
+  "attribute",
+  "dimension",
+  "image",
+  "object",
+]);
 const PcbPrimitiveShape = {
   session: SessionReq,
   action: z.enum(["create", "modify", "delete"]),
@@ -67,6 +147,7 @@ const PcbPrimitiveShape = {
 const PcbPrimitiveSchema = z.object(PcbPrimitiveShape);
 
 const PCB_NS_MAP: Record<string, string> = {
+  component: "pcb_PrimitiveComponent",
   line: "pcb_PrimitiveLine",
   via: "pcb_PrimitiveVia",
   pad: "pcb_PrimitivePad",
@@ -75,12 +156,30 @@ const PCB_NS_MAP: Record<string, string> = {
   fill: "pcb_PrimitiveFill",
   polyline: "pcb_PrimitivePolyline",
   region: "pcb_PrimitiveRegion",
+  pour: "pcb_PrimitivePour",
+  poured: "pcb_PrimitivePoured",
+  attribute: "pcb_PrimitiveAttribute",
+  dimension: "pcb_PrimitiveDimension",
+  image: "pcb_PrimitiveImage",
+  object: "pcb_PrimitiveObject",
 };
 
 // 3. eda_pcb_layer (design.pcb_edit)
 const PcbLayerShape = {
   session: SessionReq,
-  action: z.enum(["add_custom", "modify", "lock", "unlock", "set_visible", "set_invisible"]),
+  action: z.enum([
+    "add_custom",
+    "modify",
+    "lock",
+    "unlock",
+    "set_visible",
+    "set_invisible",
+    "set_copper_layers",
+    "set_pcb_type",
+    "set_layer_color_config",
+    "set_inactive_display_mode",
+    "set_inactive_transparency",
+  ]),
   params: z.array(SafeParamValue).max(16).optional(),
   timeoutMs: TimeoutField,
 };
@@ -93,6 +192,11 @@ const PCB_LAYER_MAP: Record<string, string> = {
   unlock: "unlockLayer",
   set_visible: "setLayerVisible",
   set_invisible: "setLayerInvisible",
+  set_copper_layers: "setTheNumberOfCopperLayers",
+  set_pcb_type: "setPcbType",
+  set_layer_color_config: "setLayerColorConfiguration",
+  set_inactive_display_mode: "setInactiveLayerDisplayMode",
+  set_inactive_transparency: "setInactiveLayerTransparency",
 };
 
 // 4. eda_pcb_drc_edit (design.pcb_edit — excl. delete*/remove*)
@@ -153,6 +257,7 @@ const PcbDocEditShape = {
   session: SessionReq,
   action: z.enum([
     "save",
+    "panel_save",
     "begin_group",
     "commit_group",
     "rollback_group",
@@ -162,6 +267,14 @@ const PcbDocEditShape = {
     "fanout",
     "start_auto_layout",
     "start_auto_routing",
+    "auto_layout",
+    "auto_routing",
+    "rebuild_pours",
+    "rebuild_pours_by_layer",
+    "set_canvas_origin",
+    "start_ratline",
+    "stop_ratline",
+    "set_3d_camera",
     "set_net_color",
     "highlight_net",
     "unhighlight_net",
@@ -177,6 +290,7 @@ const PcbDocEditSchema = z.object(PcbDocEditShape);
 
 const PCB_DOC_EDIT_MAP: Record<string, [string, string]> = {
   save: ["pcb_Document", "save"],
+  panel_save: ["pnl_Document", "save"],
   begin_group: ["pcb_Document", "beginCommandGroup"],
   commit_group: ["pcb_Document", "commitCommandGroup"],
   rollback_group: ["pcb_Document", "rollbackCommandGroup"],
@@ -186,6 +300,14 @@ const PCB_DOC_EDIT_MAP: Record<string, [string, string]> = {
   fanout: ["pcb_Document", "fanout"],
   start_auto_layout: ["pcb_Document", "startAutoLayout"],
   start_auto_routing: ["pcb_Document", "startAutoRouting"],
+  auto_layout: ["pcb_Document", "autoLayout"],
+  auto_routing: ["pcb_Document", "autoRouting"],
+  rebuild_pours: ["pcb_PrimitivePour", "rebuildAllCopperRegions"],
+  rebuild_pours_by_layer: ["pcb_PrimitivePour", "rebuildCopperRegionsByLayer"],
+  set_canvas_origin: ["pcb_Document", "setCanvasOrigin"],
+  start_ratline: ["pcb_Document", "startCalculatingRatline"],
+  stop_ratline: ["pcb_Document", "stopCalculatingRatline"],
+  set_3d_camera: ["pcb_3DPreview", "setCamera"],
   set_net_color: ["pcb_Net", "setNetColor"],
   highlight_net: ["pcb_Net", "highlightNet"],
   unhighlight_net: ["pcb_Net", "unhighlightNet"],
@@ -199,41 +321,27 @@ export const DESIGN_EDIT_TOOLS: readonly RegisteredToolDef[] = [
   {
     name: "eda_sch_edit",
     description:
-      "Edit schematic primitives/components, place net flags/ports/short-circuit flags, delete single primitives, or save schematic (design.sch_edit).",
+      "Edit schematic primitives/components (incl. pin, object, [preview] preview_generic_port), place net flags/ports/short-circuit flags/net labels, auto-layout/routing, safe source component/pin ops (excl. source update/wire.add), [preview] preview_apply_std_devices, or save schematic (design.sch_edit).",
     capability: "design.sch_edit",
     mutating: true,
     inputShape: SchEditShape,
     inputSchema: SchEditSchema,
     handler: async (input, ctx) => {
       const action = String(input.action);
-      if (action === "save") {
-        return fromAdapterResult(await ctx.adapter.invokeEda("sch_Document", "save", { params: [] }, mutOpts(input)));
-      }
-      if (action === "create_component") {
-        return fromAdapterResult(
-          await ctx.adapter.invokeEda("sch_PrimitiveComponent", "create", { params: input.params ?? [] }, mutOpts(input)),
-        );
-      }
-      if (action === "create_net_flag") {
-        return fromAdapterResult(
-          await ctx.adapter.invokeEda("sch_PrimitiveComponent", "createNetFlag", { params: input.params ?? [] }, mutOpts(input)),
-        );
-      }
-      if (action === "create_net_port") {
-        return fromAdapterResult(
-          await ctx.adapter.invokeEda("sch_PrimitiveComponent", "createNetPort", { params: input.params ?? [] }, mutOpts(input)),
-        );
-      }
-      if (action === "create_short_circuit_flag") {
-        return fromAdapterResult(
-          await ctx.adapter.invokeEda("sch_PrimitiveComponent", "createShortCircuitFlag", { params: input.params ?? [] }, mutOpts(input)),
-        );
+      const mapped = SCH_ACTION_MAP[action];
+      if (mapped) {
+        const params = action === "save" ? [] : (input.params ?? []);
+        return fromAdapterResult(await ctx.adapter.invokeEda(mapped[0], mapped[1], { params }, mutOpts(input)));
       }
 
       if (!input.kind) {
         return jsonError({ ok: false, code: "invalid_input", message: `kind is required for action=${action}` });
       }
-      const ns = SCH_NS_MAP[String(input.kind)]!;
+      const kind = String(input.kind);
+      if (kind === "attribute" && (action === "create" || action === "delete")) {
+        return jsonError({ ok: false, code: "invalid_input", message: "sch_PrimitiveAttribute only supports modify (use create_net_label for net labels; create/delete are no-ops in JLCEDA Pro API)." });
+      }
+      const ns = SCH_NS_MAP[kind]!;
       if (action === "create") {
         return fromAdapterResult(await ctx.adapter.invokeEda(ns, "create", { params: input.params ?? [] }, mutOpts(input)));
       }
@@ -251,14 +359,22 @@ export const DESIGN_EDIT_TOOLS: readonly RegisteredToolDef[] = [
   },
   {
     name: "eda_pcb_primitive",
-    description: "Create, modify, or delete a single PCB primitive (line, via, pad, arc, string, fill, polyline, region) (design.pcb_edit).",
+    description:
+      "Create, modify/move, or delete a single PCB primitive (component, line, via, pad, arc, string, fill, polyline, region, pour, poured [delete only], attribute [modify/delete only], dimension, image, object) (design.pcb_edit).",
     capability: "design.pcb_edit",
     mutating: true,
     inputShape: PcbPrimitiveShape,
     inputSchema: PcbPrimitiveSchema,
     handler: async (input, ctx) => {
       const action = String(input.action);
-      const ns = PCB_NS_MAP[String(input.kind)]!;
+      const kind = String(input.kind);
+      if (kind === "poured" && action !== "delete") {
+        return jsonError({ ok: false, code: "invalid_input", message: "pcb_PrimitivePoured only supports delete (create/modify return undefined in JLCEDA Pro API)." });
+      }
+      if (kind === "attribute" && action === "create") {
+        return jsonError({ ok: false, code: "invalid_input", message: "pcb_PrimitiveAttribute only supports modify/delete (create returns undefined in JLCEDA Pro API)." });
+      }
+      const ns = PCB_NS_MAP[kind]!;
       if (action === "create") {
         return fromAdapterResult(await ctx.adapter.invokeEda(ns, "create", { params: input.params ?? [] }, mutOpts(input)));
       }
@@ -276,7 +392,7 @@ export const DESIGN_EDIT_TOOLS: readonly RegisteredToolDef[] = [
   },
   {
     name: "eda_pcb_layer",
-    description: "Add, modify, lock, unlock, show, or hide PCB layers (excl. removeLayer) (design.pcb_edit).",
+    description: "Add, modify, lock, unlock, show, hide, or configure PCB layers/copper-layer count/board type/colors/inactive display (excl. removeLayer) (design.pcb_edit).",
     capability: "design.pcb_edit",
     mutating: true,
     inputShape: PcbLayerShape,
@@ -306,7 +422,7 @@ export const DESIGN_EDIT_TOOLS: readonly RegisteredToolDef[] = [
   {
     name: "eda_pcb_doc_edit",
     description:
-      "Manage PCB command-group transactions (begin/commit/rollback/undo/redo), net color/highlight/select, auto-layout/routing/fanout jobs, and save (design.pcb_edit).",
+      "Manage PCB command-group transactions, net color/highlight/select, copper-pour rebuilds, auto-layout/routing/fanout jobs, canvas origin, ratlines, and PCB/panel save (design.pcb_edit).",
     capability: "design.pcb_edit",
     mutating: true,
     inputShape: PcbDocEditShape,

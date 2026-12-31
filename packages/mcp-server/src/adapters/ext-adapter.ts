@@ -4,6 +4,7 @@ import {
   CAPABILITY_REGISTRY,
   MAX_TRANSPORT_BODY_BYTES,
   evaluateSurface,
+  isCapabilityEnabled,
   type CapabilityState,
   type CommitUnknownResult,
 } from "@jlceda-typed-mcp/core";
@@ -523,7 +524,8 @@ export class ExtAdapter implements EdaAdapter {
     return {
       ok: false,
       code: "cli_only_in_ext_mode",
-      message: `Meta-tool "${name}" is [CLI-only] and inactive in .eext adapter mode.`,
+      message: `Server policy denied meta-tool "${name}": [CLI-only] and inactive in .eext adapter mode.`,
+      details: { deniedBy: "server" },
     };
   }
 
@@ -531,7 +533,8 @@ export class ExtAdapter implements EdaAdapter {
     return {
       ok: false,
       code: "cli_only_in_ext_mode",
-      message: `CLI subcommand "${subcommandPath}" is [CLI-only] and inactive in .eext adapter mode.`,
+      message: `Server policy denied CLI subcommand "${subcommandPath}": [CLI-only] and inactive in .eext adapter mode.`,
+      details: { deniedBy: "server" },
     };
   }
 
@@ -549,15 +552,21 @@ export class ExtAdapter implements EdaAdapter {
       const handlerKey = `${namespace}.${method}`;
       const hasStub = Object.hasOwn(STATIC_EDA_STUBS, handlerKey);
       const isCritical = decision.capability ? CAPABILITY_REGISTRY[decision.capability].riskLevel === "critical" : false;
+      const capEnabled = decision.capability ? isCapabilityEnabled(this.capabilities, decision.capability) : false;
       const authHint =
-        decision.reason === "capability_disabled" && decision.capability && hasStub && !isCritical
-          ? ` (ask the user to enable "${decision.capability}" in server config/preset and「MCP 桥接 → 设置面板... → 第 3 步」if intended)`
-          : "";
+        decision.reason === "preview_disabled" && decision.capability && hasStub && !isCritical
+          ? capEnabled
+            ? ` (blocked by MCP server; request was not sent to the editor extension: ask the user to enable allowPreview: true / --allow-preview in server config if intended; "${decision.capability}" is already enabled on the server)`
+            : ` (blocked by MCP server; request was not sent to the editor extension: ask the user to enable allowPreview: true / --allow-preview AND "${decision.capability}" in server config if intended)`
+          : decision.reason === "capability_disabled" && decision.capability && hasStub && !isCritical
+            ? ` (blocked by MCP server; request was not sent to the editor extension: ask the user to enable "${decision.capability}" in server config/preset if intended)`
+            : "";
       return {
         ok: false,
         code: decision.reason,
-        message: `Denied ${decision.surfaceKey}: ${decision.reason}${authHint}`,
+        message: `Server policy denied ${decision.surfaceKey}: ${decision.reason}${authHint}`,
         ...(decision.capability ? { capability: decision.capability } : {}),
+        details: { deniedBy: "server" },
       };
     }
 
@@ -591,11 +600,21 @@ export class ExtAdapter implements EdaAdapter {
           outcome: "error",
           reason: resp.error?.code ?? "extension_error",
         });
+        const extCode = resp.error?.code;
+        const isExtPolicyDeny =
+          extCode === "preview_disabled" ||
+          extCode === "capability_disabled" ||
+          extCode === "cli_only_in_ext_mode" ||
+          extCode === "unknown_surface" ||
+          extCode === "path_denied" ||
+          extCode === "browser_fs_unsupported";
         return {
           ok: false,
           code: "upstream_error",
           message: resp.error?.message ?? `Extension rejected ${namespace}.${method}`,
-          ...(resp.error?.code ? { details: { extensionCode: resp.error.code } } : {}),
+          ...(extCode
+            ? { details: { extensionCode: extCode, ...(isExtPolicyDeny ? { deniedBy: "extension" } : {}) } }
+            : {}),
         };
       }
       return { ok: true, data: resp.data as T };
@@ -634,7 +653,8 @@ export class ExtAdapter implements EdaAdapter {
     return {
       ok: false,
       code: "cli_only_in_ext_mode",
-      message: "escape.raw_invoke is disabled in .eext adapter mode (in-editor dispatcher never runs eval/Function).",
+      message: "Server policy denied escape.raw_invoke: disabled in .eext adapter mode (in-editor dispatcher never runs eval/Function).",
+      details: { deniedBy: "server" },
     };
   }
 

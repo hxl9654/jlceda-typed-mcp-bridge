@@ -22,6 +22,7 @@ export function createFakeEda() {
   let privateBusCreated = 0;
   let privateBusRemoved = 0;
   let storageSetImpl: ((key: string, val: unknown) => Promise<boolean> | boolean | void) | undefined;
+  let storageDeleteImpl: ((key: string) => Promise<boolean> | boolean | void) | undefined;
   let wsRegisterThrow: Error | undefined;
   let wsSendThrow: Error | undefined;
   let wsCloseThrow: Error | undefined;
@@ -35,6 +36,11 @@ export function createFakeEda() {
       setExtensionUserConfig: async (key: string, val: unknown) => {
         if (storageSetImpl) return await storageSetImpl(key, val);
         storage.set(key, val);
+        return true;
+      },
+      deleteExtensionUserConfig: async (key: string) => {
+        if (storageDeleteImpl) return await storageDeleteImpl(key);
+        storage.delete(key);
         return true;
       },
     },
@@ -163,6 +169,9 @@ export function createFakeEda() {
     iframes,
     setStorageSetImpl: (fn?: typeof storageSetImpl) => {
       storageSetImpl = fn;
+    },
+    setStorageDeleteImpl: (fn?: typeof storageDeleteImpl) => {
+      storageDeleteImpl = fn;
     },
     getPrivateBusCreated: () => privateBusCreated,
     getPrivateBusRemoved: () => privateBusRemoved,

@@ -133,11 +133,15 @@ describe("eda-extension index bridge state machine", () => {
     await configureBridge();
     expect(fake.storage.has("jlceda-typed-mcp.bridge-config")).toBe(false);
 
-    // configureBridge: changing only preset disconnects active socket
+    // configureBridge: changing only preset hot-applies strict policy without disconnecting active socket
     fake.dialogQueue.push("ws://127.0.0.1:8765/bridge/ws", "strict");
     await configureBridge();
-    expect(fake.closed.some((c) => c.reason === "reconfigured")).toBe(true);
+    expect(fake.closed.some((c) => c.reason === "reconfigured")).toBe(false);
     expect((fake.storage.get("jlceda-typed-mcp.bridge-config") as { preset: string }).preset).toBe("strict");
+    await sock2.onMessage({
+      data: JSON.stringify({ type: "invoke", id: "strict-check", namespace: "dmt_Project", method: "getCurrentProjectInfo", args: {} }),
+    } as MessageEvent);
+    expect(JSON.parse(fake.sent.at(-1)!.raw)).toMatchObject({ id: "strict-check", ok: false, error: { code: "capability_disabled" } });
 
     // send throw resets state & closes socket
     await connectBridge("tok-third-123456789");

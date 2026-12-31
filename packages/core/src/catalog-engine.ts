@@ -1,6 +1,7 @@
-import { CAPABILITY_REGISTRY, isCapabilityEnabled, type CapabilityId, type CapabilityState } from "./capabilities.js";
+import { CAPABILITY_REGISTRY, isCapabilityEnabled, isPreviewEnabled, type CapabilityId, type CapabilityState } from "./capabilities.js";
 import { assignDesignAndPcbRules } from "./catalog-method-map-design.js";
 import { assignSchAndSysRules } from "./catalog-method-map-sch-sys.js";
+import { PREVIEW_PRO_API_METHODS } from "./preview-methods.js";
 
 export interface DomainSummaryEntry {
   readonly namespaces: number;
@@ -198,6 +199,9 @@ export function lookupMethodInCatalog(
   if (Object.hasOwn(SUPPLEMENTAL_VERIFIED_METHODS, fullName)) {
     return SUPPLEMENTAL_VERIFIED_METHODS[fullName] ?? null;
   }
+  if (Object.hasOwn(PREVIEW_PRO_API_METHODS, fullName)) {
+    return PREVIEW_PRO_API_METHODS[fullName] ?? null;
+  }
   if (!Object.hasOwn(catalog.namespaces, namespace)) {
     return null;
   }
@@ -229,7 +233,7 @@ export type SurfaceDecision =
     }
   | {
       readonly allowed: false;
-      readonly reason: "capability_disabled" | "cli_only_in_ext_mode" | "unknown_surface";
+      readonly reason: "capability_disabled" | "preview_disabled" | "cli_only_in_ext_mode" | "unknown_surface";
       readonly capability?: CapabilityId;
       readonly surfaceKey: string;
       readonly recordUnknownHit: boolean;
@@ -337,9 +341,19 @@ export function evaluateSurfaceInCatalog(
 
     case "eda_method": {
       const surfaceKey = `eda:${target.namespace}.${target.method}`;
+      const fullName = `${target.namespace}.${target.method}`;
       const capability = lookupMethodInCatalog(catalog, target.namespace, target.method);
       if (!capability) {
         return { allowed: false, reason: "unknown_surface", surfaceKey, recordUnknownHit: true };
+      }
+      if (Object.hasOwn(PREVIEW_PRO_API_METHODS, fullName) && !isPreviewEnabled(state)) {
+        return {
+          allowed: false,
+          reason: "preview_disabled",
+          capability,
+          surfaceKey,
+          recordUnknownHit: false,
+        };
       }
       return checkEnabled(state, capability, false, surfaceKey);
     }

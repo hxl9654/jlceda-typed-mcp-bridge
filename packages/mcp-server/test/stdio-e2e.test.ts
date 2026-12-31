@@ -10,10 +10,13 @@ const SERVER_ENTRY = path.resolve(TEST_DIR, "..", "dist", "server.js");
 
 describe("Compiled server child-process E2E", () => {
   it("runs strict preset over real stdio subprocess and returns empty tools list", async () => {
+    const stderrChunks: string[] = [];
     const transport = new StdioClientTransport({
       command: process.execPath,
       args: [SERVER_ENTRY, "--transport", "stdio", "--preset", "strict"],
+      stderr: "pipe",
     });
+    transport.stderr?.on("data", (chunk) => stderrChunks.push(String(chunk)));
     const client = new Client({ name: "e2e-strict", version: "0.0.1" });
     await client.connect(transport);
     try {
@@ -21,6 +24,7 @@ describe("Compiled server child-process E2E", () => {
       expect(list.tools).toEqual([]);
       const call = await client.callTool({ name: "eda_docs", arguments: { action: "help" } });
       expect(call.isError).toBe(true);
+      expect(stderrChunks.join("")).toContain("CLI mode does not listen on the .eext WebSocket bridge port");
     } finally {
       await client.close();
     }

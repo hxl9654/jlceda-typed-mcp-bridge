@@ -5,12 +5,13 @@ declare const __JLCEDA_SMOKE_BUILD__: boolean | undefined;
 declare const __JLCEDA_EXT_VERSION__: string | undefined;
 
 export const IS_SMOKE_BUILD = typeof __JLCEDA_SMOKE_BUILD__ !== "undefined" && __JLCEDA_SMOKE_BUILD__ === true;
-export const EXT_VERSION = typeof __JLCEDA_EXT_VERSION__ === "string" && __JLCEDA_EXT_VERSION__ ? __JLCEDA_EXT_VERSION__ : "0.1.0";
+export const EXT_VERSION = typeof __JLCEDA_EXT_VERSION__ === "string" && __JLCEDA_EXT_VERSION__ ? __JLCEDA_EXT_VERSION__ : "0.1.1";
 const PROFILE_SUFFIX = IS_SMOKE_BUILD ? "-smoke" : "";
 export const SERVER_BUNDLE_ASSET_PATH = "assets/jlceda-typed-mcp-server.zip";
 
 export const WS_ID = `jlceda-typed-mcp-bridge${PROFILE_SUFFIX}-ws`;
 export const CONFIG_KEY = `jlceda-typed-mcp${PROFILE_SUFFIX}.bridge-config`;
+export const TOKEN_STORAGE_KEY = `jlceda-typed-mcp${PROFILE_SUFFIX}.saved-token`;
 export const ONBOARDING_KEY = `jlceda-typed-mcp${PROFILE_SUFFIX}.onboarding-shown`;
 export const EXT_API_NAMESPACE = `jlceda-typed-mcp${PROFILE_SUFFIX}`;
 export const EXT_API_NAME = "dispatch";
@@ -46,11 +47,17 @@ export interface BridgeStoredConfig {
   preset: PresetName;
   overrides?: CapabilityOverrides;
   notifyOnDeny?: boolean;
+  rememberToken?: boolean;
+  autoConnect?: boolean;
+  allowPreview?: boolean;
 }
 
 export const DEFAULT_CONFIG: BridgeStoredConfig = {
   bridgeUrl: "ws://127.0.0.1:8765/bridge/ws",
   preset: "review",
+  rememberToken: false,
+  autoConnect: false,
+  allowPreview: false,
 };
 
 // JLCEDA Pro injects `eda` as a lexical runtime binding (NOT always on `globalThis`).

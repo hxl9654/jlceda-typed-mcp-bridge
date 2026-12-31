@@ -64,6 +64,7 @@
       ]);
       const DENY_REASON_ZH = {
         capability_disabled: "未开启授权",
+        preview_disabled: "未开启预览接口门禁",
         unknown_surface: "不在允许清单内",
         browser_fs_unsupported: "网页版不支持本地文件",
         path_denied: "路径被安全策略拒绝"

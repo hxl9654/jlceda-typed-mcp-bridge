@@ -148,6 +148,7 @@ function validateHttpUrl(rawUrl: string, label: string): void {
 const RawConfigFileSchema = z
   .object({
     preset: PresetNameSchema.optional(),
+    allowPreview: z.boolean().optional(),
     overrides: CapabilityOverridesSchema.optional(),
     transport: z.enum(["stdio", "http"]).optional(),
     http: z
@@ -206,6 +207,7 @@ const RawConfigFileSchema = z
 
 export interface ServerConfig {
   readonly preset: PresetName;
+  readonly allowPreview: boolean;
   readonly overrides: Partial<Record<CapabilityId, boolean>>;
   readonly transport: "stdio" | "http";
   readonly http: {
@@ -272,6 +274,7 @@ export interface ParsedCliArgs {
   extHost?: string;
   extPort?: number;
   preset?: PresetName;
+  allowPreview?: boolean;
   host?: string;
   port?: number;
   allowedDirs: string[];
@@ -309,6 +312,9 @@ export function parseCliArgs(argv: readonly string[]): ParsedCliArgs {
         result.preset = PresetNameSchema.parse(val);
         break;
       }
+      case "--allow-preview":
+        result.allowPreview = true;
+        break;
       case "--host":
         result.host = requireValue(arg, ++i);
         break;
@@ -367,6 +373,7 @@ export function loadServerConfig(
   }
 
   const preset: PresetName = cli.preset ?? fileCfg.preset ?? "standard";
+  const allowPreview = cli.allowPreview === true || fileCfg.allowPreview === true;
   const transport: "stdio" | "http" = cli.transport ?? fileCfg.transport ?? "stdio";
   const httpHost = (cli.host ?? fileCfg.http?.host ?? "127.0.0.1").trim();
   const httpPort = cli.port ?? fileCfg.http?.port ?? 3781;
@@ -457,6 +464,7 @@ export function loadServerConfig(
 
   return {
     preset,
+    allowPreview,
     overrides: fileCfg.overrides ?? {},
     transport,
     http: {

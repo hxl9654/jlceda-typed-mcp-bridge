@@ -5,12 +5,10 @@ import {
   MAX_TEXT_PAYLOAD_CHARS,
   checkDeniedWriteFilename,
   evaluateSurfaceInCatalog,
-  hasSensitiveParentDir,
-  isAbsoluteHostPath,
+  isCapabilityEnabled,
   isSafeJsonValue,
   isSafeMimeType,
   isValidBase64,
-  precheckRawPathSyntax,
   resolveCapabilities,
   validateCleanBasename,
   type CapabilityOverrides,
@@ -19,16 +17,23 @@ import {
   type PresetName,
 } from "@jlceda-typed-mcp/core/browser";
 import catalogJson from "../../core/data/eda-api-catalog.json" with { type: "json" };
+import { EXTRA_EXTENSION_HANDLERS } from "./dispatcher-extra.js";
+import { PREVIEW_EXTENSION_HANDLERS } from "./dispatcher-preview.js";
+import {
+  PathDeniedError,
+  assertSafeEditorPath,
+  getEdaMethod,
+  getParams,
+  makeBlob,
+  makeDirect,
+  makePolygonDirect,
+  readNonObjectPrototypeProp,
+  toBase64Payload,
+  type EdaLike,
+  type MethodInvoker,
+} from "./dispatcher-helpers.js";
 
-class PathDeniedError extends Error {
-  constructor(
-    readonly violationCode: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "PathDeniedError";
-  }
-}
+export { readNonObjectPrototypeProp, type EdaLike };
 
 export interface DispatchRequest {
   readonly namespace: string;
@@ -39,169 +44,6 @@ export interface DispatchRequest {
 export type DispatchResult =
   | { readonly ok: true; readonly data: unknown }
   | { readonly ok: false; readonly error: { readonly code: string; readonly message: string; readonly capability?: string } };
-
-/* eslint-disable @typescript-eslint/no-explicit-any */
-export type EdaLike = Record<string, Record<string, (...args: any[]) => any>>;
-
-type MethodInvoker = (eda: EdaLike, args: Record<string, unknown>) => Promise<unknown>;
-
-async function toBase64Payload(value: unknown): Promise<unknown> {
-  if (!value || typeof value !== "object" || typeof (value as Blob).arrayBuffer !== "function") {
-    return value;
-  }
-  const blob = value as Blob & { name?: string };
-  if (typeof blob.size === "number" && blob.size > MAX_BINARY_PAYLOAD_BYTES) {
-    throw new Error(`Binary payload size (${blob.size} bytes) exceeds limit (${MAX_BINARY_PAYLOAD_BYTES} bytes)`);
-  }
-  const bytes = new Uint8Array(await blob.arrayBuffer());
-  if (bytes.byteLength > MAX_BINARY_PAYLOAD_BYTES) {
-    throw new Error(`Binary payload size (${bytes.byteLength} bytes) exceeds limit (${MAX_BINARY_PAYLOAD_BYTES} bytes)`);
-  }
-  let binary = "";
-  const chunk = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
-  }
-  return {
-    ...(typeof blob.name === "string" ? { name: blob.name } : {}),
-    mimeType: blob.type || "application/octet-stream",
-    size: bytes.length,
-    base64: btoa(binary),
-  };
-}
-
-function getParams(args: Record<string, unknown>): unknown[] {
-  return Array.isArray(args.params) ? args.params : [];
-}
-
-const FORBIDDEN_MEMBER_KEYS = new Set(["__proto__", "constructor", "prototype"]);
-
-const OBJECT_PROTO = Object.getPrototypeOf({}) as object;
-const FUNCTION_PROTO = Object.getPrototypeOf(() => {}) as object;
-
-const OBJECT_PROTO_INTRINSICS = [
-  "hasOwnProperty",
-  "toString",
-  "valueOf",
-  "isPrototypeOf",
-  "propertyIsEnumerable",
-  "toLocaleString",
-] as const;
-
-const FUNCTION_PROTO_INTRINSICS = ["call", "apply", "bind"] as const;
-
-function countOwnProps(obj: object, keys: readonly string[]): number {
-  let hits = 0;
-  for (const k of keys) {
-    if (Object.getOwnPropertyDescriptor(obj, k) !== undefined) hits += 1;
-  }
-  return hits;
-}
-
-function isRootObjectOrFunctionPrototype(cur: object): boolean {
-  if (cur === OBJECT_PROTO || cur === FUNCTION_PROTO) return true;
-  const proto = Object.getPrototypeOf(cur) as object | null;
-  if (proto === null) {
-    // Require >= 4 of 6 intrinsics so deleting 1-2 configurable intrinsics in a foreign realm
-    // still blocks traversal, while custom null-prototype bags with 1-2 helpers stay readable.
-    return countOwnProps(cur, OBJECT_PROTO_INTRINSICS) >= 4;
-  }
-  if (typeof cur === "function") {
-    return (
-      Object.getPrototypeOf(proto) === null &&
-      countOwnProps(cur, FUNCTION_PROTO_INTRINSICS) >= 2
-    );
-  }
-  return false;
-}
-
-export function readNonObjectPrototypeProp(target: unknown, key: string): unknown {
-  if (typeof key !== "string" || FORBIDDEN_MEMBER_KEYS.has(key)) return undefined;
-  if (!target || (typeof target !== "object" && typeof target !== "function")) return undefined;
-  let cur: object | null = target as object;
-  while (cur && !isRootObjectOrFunctionPrototype(cur)) {
-    const desc = Object.getOwnPropertyDescriptor(cur, key);
-    if (desc) {
-      return desc.get ? desc.get.call(target) : desc.value;
-    }
-    cur = Object.getPrototypeOf(cur) as object | null;
-  }
-  return undefined;
-}
-
-function getEdaModule(eda: EdaLike, ns: string): Record<string, (...args: any[]) => any> | undefined {
-  if (FORBIDDEN_MEMBER_KEYS.has(ns)) return undefined;
-  const mod = readNonObjectPrototypeProp(eda, ns);
-  return mod && typeof mod === "object" ? (mod as Record<string, (...args: any[]) => any>) : undefined;
-}
-
-function getEdaMethod(
-  eda: EdaLike,
-  ns: string,
-  method: string,
-): { mod: Record<string, (...args: any[]) => any>; fn: (...args: any[]) => any } | undefined {
-  if (FORBIDDEN_MEMBER_KEYS.has(method)) return undefined;
-  const mod = getEdaModule(eda, ns);
-  if (!mod) return undefined;
-  // Walk class prototypes (NOT Object.prototype/Function.prototype) because JLCEDA Pro defines API methods on class prototypes.
-  const fn = readNonObjectPrototypeProp(mod, method);
-  return typeof fn === "function" ? { mod, fn: fn as (...args: any[]) => any } : undefined;
-}
-
-function makeDirect(ns: string, method: string): MethodInvoker {
-  // Literal call lookup validated against frozen dispatch map (never exposes arbitrary globals/eval).
-  return async (eda, args) => {
-    const resolved = getEdaMethod(eda, ns, method);
-    if (!resolved) {
-      throw new Error(`EDA API method unavailable in this editor build: ${ns}.${method}`);
-    }
-    return await resolved.fn.apply(resolved.mod, getParams(args));
-  };
-}
-
-function makeBlob(ns: string, method: string): MethodInvoker {
-  const inner = makeDirect(ns, method);
-  return async (eda, args) => toBase64Payload(await inner(eda, args));
-}
-
-function makePolygonDirect(ns: string, method: string, polyIndex: number): MethodInvoker {
-  return async (eda, args) => {
-    const resolved = getEdaMethod(eda, ns, method);
-    if (!resolved) {
-      throw new Error(`EDA API method unavailable in this editor build: ${ns}.${method}`);
-    }
-    const params = getParams(args).slice();
-    const raw = params[polyIndex];
-    const mathPolyCreate = getEdaMethod(eda, "pcb_MathPolygon", "createPolygon");
-    if (mathPolyCreate) {
-      if (Array.isArray(raw)) {
-        params[polyIndex] = mathPolyCreate.fn.call(mathPolyCreate.mod, raw);
-      } else if (
-        raw &&
-        typeof raw === "object" &&
-        typeof (raw as { getSource?: unknown }).getSource !== "function" &&
-        Array.isArray((raw as { polygon?: unknown }).polygon)
-      ) {
-        params[polyIndex] = mathPolyCreate.fn.call(mathPolyCreate.mod, (raw as { polygon: unknown[] }).polygon);
-      }
-    }
-    return await resolved.fn.apply(resolved.mod, params);
-  };
-}
-
-function assertSafeEditorPath(rawPath: string): void {
-  const syntax = precheckRawPathSyntax(rawPath);
-  if (!syntax.ok) {
-    throw new PathDeniedError(syntax.code, syntax.message);
-  }
-  if (!isAbsoluteHostPath(rawPath)) {
-    throw new PathDeniedError("relative_path", "Path must be absolute");
-  }
-  const sensitiveParent = hasSensitiveParentDir(rawPath);
-  if (sensitiveParent) {
-    throw new PathDeniedError("sensitive_parent_dir", `Access inside sensitive directory "${sensitiveParent}" is forbidden`);
-  }
-}
 
 function makeFsPathCheckedDirect(ns: string, method: string): MethodInvoker {
   const inner = makeDirect(ns, method);
@@ -217,8 +59,8 @@ function makeFsPathCheckedDirect(ns: string, method: string): MethodInvoker {
 }
 
 function getPathBasename(rawPath: string): string {
-  const parts = rawPath.replace(/\\/g, "/").replace(/\/+$/, "").split("/");
-  return parts[parts.length - 1] ?? "";
+  const segs = rawPath.replace(/\\/g, "/").split("/").filter((s) => s.length > 0 && s !== ".");
+  return segs[segs.length - 1] ?? "";
 }
 
 function makeFsPathCheckedBlob(ns: string, method: string): MethodInvoker {
@@ -303,6 +145,21 @@ const SAVE_FILE_INVOKER: MethodInvoker = async (eda, args) => {
 
   const normalizedDir = `${directory.replace(/\\/g, "/").replace(/\/+$/, "")}/`;
   return await saveFn.fn.call(saveFn.mod, normalizedDir, blob, baseCheck.name);
+};
+
+const CREATE_DIR_INVOKER: MethodInvoker = async (eda, args) => {
+  const params = getParams(args);
+  const first = params[0];
+  if (typeof first !== "string") {
+    throw new Error("Invalid path argument for sys_FileSystem.createDirectoryInFileSystem");
+  }
+  assertSafeEditorPath(first);
+  const resolved = getEdaMethod(eda, "sys_FileSystem", "createDirectoryInFileSystem");
+  if (!resolved) {
+    throw new Error("EDA API method unavailable in this editor build: sys_FileSystem.createDirectoryInFileSystem");
+  }
+  const normalizedDir = `${first.replace(/\\/g, "/").replace(/\/+$/, "")}/`;
+  return await resolved.fn.call(resolved.mod, normalizedDir);
 };
 
 /**
@@ -432,9 +289,7 @@ export const EXTENSION_METHOD_HANDLERS: Readonly<Record<string, MethodInvoker>> 
   "sch_PrimitivePolygon.create": makeDirect("sch_PrimitivePolygon", "create"),
   "sch_PrimitivePolygon.modify": makeDirect("sch_PrimitivePolygon", "modify"),
   "sch_PrimitivePolygon.delete": makeDirect("sch_PrimitivePolygon", "delete"),
-  "sch_PrimitiveAttribute.create": makeDirect("sch_PrimitiveAttribute", "create"),
   "sch_PrimitiveAttribute.modify": makeDirect("sch_PrimitiveAttribute", "modify"),
-  "sch_PrimitiveAttribute.delete": makeDirect("sch_PrimitiveAttribute", "delete"),
   "sch_PrimitiveBus.create": makeDirect("sch_PrimitiveBus", "create"),
   "sch_PrimitiveBus.modify": makeDirect("sch_PrimitiveBus", "modify"),
   "sch_PrimitiveBus.delete": makeDirect("sch_PrimitiveBus", "delete"),
@@ -447,6 +302,9 @@ export const EXTENSION_METHOD_HANDLERS: Readonly<Record<string, MethodInvoker>> 
   "sch_PrimitiveComponent.delete": makeDirect("sch_PrimitiveComponent", "delete"),
 
   // Domain 2 — design.pcb_edit
+  "pcb_PrimitiveComponent.create": makeDirect("pcb_PrimitiveComponent", "create"),
+  "pcb_PrimitiveComponent.modify": makeDirect("pcb_PrimitiveComponent", "modify"),
+  "pcb_PrimitiveComponent.delete": makeDirect("pcb_PrimitiveComponent", "delete"),
   "pcb_PrimitiveLine.create": makeDirect("pcb_PrimitiveLine", "create"),
   "pcb_PrimitiveLine.modify": makeDirect("pcb_PrimitiveLine", "modify"),
   "pcb_PrimitiveLine.delete": makeDirect("pcb_PrimitiveLine", "delete"),
@@ -608,18 +466,23 @@ export const EXTENSION_METHOD_HANDLERS: Readonly<Record<string, MethodInvoker>> 
   "sys_FileSystem.getLibrariesPaths": makeDirect("sys_FileSystem", "getLibrariesPaths"),
   "sys_FileSystem.getProjectsPaths": makeDirect("sys_FileSystem", "getProjectsPaths"),
   "sys_FileSystem.saveFileToFileSystem": SAVE_FILE_INVOKER,
+  "sys_FileSystem.createDirectoryInFileSystem": CREATE_DIR_INVOKER,
   "sys_Environment.getUserInfo": makeDirect("sys_Environment", "getUserInfo"),
   "sys_Log.clear": makeDirect("sys_Log", "clear"),
 
   // Domain 6 — ui.dialogs
   "sys_ToastMessage.showMessage": makeDirect("sys_ToastMessage", "showMessage"),
   "sys_MessageBox.showInformationMessage": makeDirect("sys_MessageBox", "showInformationMessage"),
+
+  ...EXTRA_EXTENSION_HANDLERS,
+  ...PREVIEW_EXTENSION_HANDLERS,
 });
 
 export interface InEditorDispatcherOptions {
   readonly eda: EdaLike;
   readonly preset?: PresetName;
   readonly overrides?: CapabilityOverrides;
+  readonly allowPreview?: boolean;
   readonly catalog?: EdaApiCatalogData;
 }
 
@@ -632,7 +495,9 @@ export class InEditorDispatcher {
     this.eda = options.eda;
     this.catalog = options.catalog ?? (catalogJson as unknown as EdaApiCatalogData);
     // Always enforce adapterMode='ext' inside the .eext extension so [CLI-only] switches stay inactive.
-    this.capabilities = resolveCapabilities(options.preset ?? "review", options.overrides ?? {}, "ext");
+    this.capabilities = resolveCapabilities(options.preset ?? "review", options.overrides ?? {}, "ext", {
+      allowPreview: options.allowPreview === true,
+    });
   }
 
   detectEnvironment(): { isWeb: boolean; hasFileSystem: boolean; editorVersion?: string } {
@@ -687,15 +552,20 @@ export class InEditorDispatcher {
       const handlerKey = `${req.namespace}.${req.method}`;
       const hasHandler = Object.hasOwn(EXTENSION_METHOD_HANDLERS, handlerKey);
       const isCritical = decision.capability ? CAPABILITY_REGISTRY[decision.capability].riskLevel === "critical" : false;
+      const capEnabled = decision.capability ? isCapabilityEnabled(this.capabilities, decision.capability) : false;
       const capHint =
-        decision.reason === "capability_disabled" && decision.capability && hasHandler && !isCritical
-          ? ` (ask the user to enable "${decision.capability}" in「MCP 桥接 → 设置面板... → 第 3 步」if intended)`
-          : "";
+        decision.reason === "preview_disabled" && decision.capability && hasHandler && !isCritical
+          ? capEnabled
+            ? ` (blocked by editor extension — if called via MCP server, it already passed server policy: ask the user to enable「允许预览接口」in「MCP 桥接 → 设置面板... → 第 3 步」if intended; "${decision.capability}" is already enabled in the extension)`
+            : ` (blocked by editor extension — if called via MCP server, it already passed server policy: ask the user to enable「允许预览接口」AND "${decision.capability}" in「MCP 桥接 → 设置面板... → 第 3 步」if intended)`
+          : decision.reason === "capability_disabled" && decision.capability && hasHandler && !isCritical
+            ? ` (blocked by editor extension — if called via MCP server, it already passed server policy: ask the user to enable "${decision.capability}" in「MCP 桥接 → 设置面板... → 第 3 步」if intended)`
+            : "";
       return {
         ok: false,
         error: {
           code: decision.reason,
-          message: `In-editor policy denied ${decision.surfaceKey}: ${decision.reason}${capHint}`,
+          message: `In-editor extension policy denied ${decision.surfaceKey}: ${decision.reason}${capHint}`,
           ...(decision.capability ? { capability: decision.capability } : {}),
         },
       };
@@ -711,6 +581,27 @@ export class InEditorDispatcher {
           message: `No typed extension handler registered for ${key} (fail-closed)`,
         },
       };
+    }
+
+    if (key === "dmt_SourceProject.virtualOpenProject") {
+      const first = getParams(safeArgs)[0];
+      if (
+        first &&
+        typeof first === "object" &&
+        !Array.isArray(first) &&
+        Object.hasOwn(first, "cPath") &&
+        (first as { cPath?: unknown }).cPath !== undefined &&
+        !isCapabilityEnabled(this.capabilities, "host.fs_read_allowlist")
+      ) {
+        return {
+          ok: false,
+          error: {
+            code: "capability_disabled",
+            capability: "host.fs_read_allowlist",
+            message: 'In-editor extension policy denied dmt_SourceProject.virtualOpenProject with "cPath": capability_disabled (blocked by editor extension: requires "host.fs_read_allowlist")',
+          },
+        };
+      }
     }
 
     if (req.namespace === "sys_FileSystem") {

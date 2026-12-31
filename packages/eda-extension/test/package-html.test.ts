@@ -305,17 +305,19 @@ describe("eda-extension settings HTML packaging", () => {
     for (const id of [
       "envText", "permBadge", "permBanner", "recheckPermBtn", "exportBundleBtn", "aiPromptPreview", "copyPromptBtn",
       "mcpConfigPreview", "copyConfigBtn", "setupFeedback", "previewWarn", "refreshBtn", "statusDot", "statusText",
-      "bridgeUrl", "tokenInput", "saveBtn", "connectBtn", "disconnectBtn", "permFallbackNote", "feedback",
+      "bridgeUrl", "tokenInput", "rememberTokenToggle", "autoConnectToggle", "clearSavedTokenBtn", "tokenPersistenceNote",
+      "saveBtn", "connectBtn", "disconnectBtn", "permFallbackNote", "feedback",
       "denialsPanel", "denialsSummary", "notifyOnDenyToggle", "clearDenialsBtn", "denialsList",
-      "capSummary", "presetSelect", "saveCapsBtn", "resetBtn", "capFeedback", "capContainer",
+      "capSummary", "presetSelect", "saveCapsBtn", "resetBtn", "capFeedback", "allowPreviewToggle", "capContainer",
       "criticalModal", "criticalModalList", "criticalConfirmBtn", "criticalCancelBtn",
+      "rememberTokenModal", "rememberTokenConfirmBtn", "rememberTokenCancelBtn",
     ]) {
       nodes.set(id, mkEl("div", id));
     }
     nodes.get("presetSelect")!.value = "review";
 
     const mockState = {
-      version: "0.1.0",
+      version: "0.1.1",
       instanceId: "a1b2c3",
       connected: true,
       activeUrl: "ws://127.0.0.1:8765/bridge/ws",
@@ -326,7 +328,14 @@ describe("eda-extension settings HTML packaging", () => {
       externalInteraction: true,
       environment: { isWeb: false, hasFileSystem: true, editorVersion: "4.1.148" },
       notifyOnDeny: true,
-      recentDenials: [],
+      allowPreview: false,
+      rememberToken: false,
+      autoConnect: false,
+      hasSavedToken: false,
+      hasMemoryToken: false,
+      recentDenials: [
+        { time: "12:00:00", surface: "sch_Net.getAllNets", capability: "design.read", code: "preview_disabled" },
+      ],
       capabilities: [
         { id: "info.docs", domain: 0, riskLevel: "low", defaultEnabled: true, cliScope: "shared", description: "docs" },
         { id: "info.diagnostics", domain: 0, riskLevel: "low", defaultEnabled: true, cliScope: "shared", description: "diag" },
@@ -337,13 +346,42 @@ describe("eda-extension settings HTML packaging", () => {
       ],
     };
 
+    const rpcCalls: Array<Record<string, unknown>> = [];
+    let failNextPreview = false;
+    let throwNextPreview = false;
+    let intervalTick: (() => void) | null = null;
+    const docKeyListeners: Array<(ev: { key: string; preventDefault: () => void }) => void> = [];
     const ctx: Record<string, unknown> = {
       eda: {
         sys_MessageBus: {
-          rpcCall: async (topic: string, payload: unknown) => {
+          rpcCall: async (topic: string, payload: Record<string, unknown>) => {
             expect(topic).toBe("jlceda-typed-mcp.settings");
-            expect(payload).toEqual({ action: "get_state" });
-            return { ok: true, state: mockState };
+            rpcCalls.push(payload);
+            if (payload.action === "get_state") return { ok: true, state: { ...mockState } };
+            if (payload.action === "set_preview") {
+              if (throwNextPreview) {
+                throwNextPreview = false;
+                throw new Error("boom");
+              }
+              if (failNextPreview) {
+                failNextPreview = false;
+                return { ok: false, error: "denied" };
+              }
+              mockState.allowPreview = Boolean(payload.allowPreview);
+              return { ok: true, state: { ...mockState } };
+            }
+            if (payload.action === "set_token_options") {
+              mockState.rememberToken = Boolean(payload.rememberToken);
+              mockState.autoConnect = Boolean(payload.autoConnect);
+              return { ok: true, tokenSavedNow: false, state: { ...mockState } };
+            }
+            if (payload.action === "clear_saved_token") {
+              mockState.rememberToken = false;
+              mockState.autoConnect = false;
+              mockState.hasSavedToken = false;
+              return { ok: true, keptActiveConnection: false, state: { ...mockState } };
+            }
+            return { ok: false, error: "unexpected" };
           },
         },
       },
@@ -351,8 +389,15 @@ describe("eda-extension settings HTML packaging", () => {
         getElementById: (id: string) => nodes.get(id) ?? null,
         createElement: (tag: string) => mkEl(tag),
         querySelector: () => mkEl(),
-        addEventListener() {},
-        removeEventListener() {},
+        addEventListener(ev: string, fn: (ev: { key: string; preventDefault: () => void }) => void) {
+          if (ev === "keydown") docKeyListeners.push(fn);
+        },
+        removeEventListener(ev: string, fn: (ev: { key: string; preventDefault: () => void }) => void) {
+          if (ev === "keydown") {
+            const i = docKeyListeners.indexOf(fn);
+            if (i >= 0) docKeyListeners.splice(i, 1);
+          }
+        },
         body: mkEl("body"),
         activeElement: null,
       },
@@ -360,8 +405,13 @@ describe("eda-extension settings HTML packaging", () => {
       navigator: {},
       setTimeout: () => ({}),
       clearTimeout() {},
-      setInterval: () => ({}),
-      clearInterval() {},
+      setInterval: (fn: () => void, ms: number) => {
+        if (ms === 1000) intervalTick = fn;
+        return { ms };
+      },
+      clearInterval() {
+        intervalTick = null;
+      },
     };
     ctx.globalThis = ctx;
     vm.runInNewContext(scriptBody, ctx, { filename: "settings.html" });
@@ -382,6 +432,10 @@ describe("eda-extension settings HTML packaging", () => {
     expect(nodes.get("capSummary")!.textContent).toBe("当前开启：2 / 6");
     expect(nodes.get("envText")!.textContent).not.toContain("#");
     expect((nodes.get("statusText") as unknown as { title?: string }).title).toBe("扩展实例 #a1b2c3");
+    expect(nodes.get("rememberTokenToggle")!.checked).toBe(false);
+    expect(nodes.get("autoConnectToggle")!.disabled).toBe(true);
+    expect(nodes.get("clearSavedTokenBtn")!.disabled).toBe(true);
+    expect(nodes.get("denialsList")!.children[0]!.children[0]!.textContent).toContain("未开启预览接口门禁");
 
     nodes.get("presetSelect")!.value = "standard";
     nodes.get("presetSelect")!.dispatch("change");
@@ -393,8 +447,79 @@ describe("eda-extension settings HTML packaging", () => {
     nodes.get("presetSelect")!.dispatch("change");
     expect(findCb("design.pcb_edit").checked).toBe(false);
     expect(nodes.get("capSummary")!.textContent).toBe("当前开启：2 / 6");
-    expect(nodes.get("envText")!.textContent).not.toContain("#");
-    expect((nodes.get("statusText") as unknown as { title?: string }).title).toBe("扩展实例 #a1b2c3");
     expect(nodes.get("previewWarn")!.textContent).not.toContain("尚未保存");
+
+    // allowPreviewToggle rolls back on RPC error, handles thrown errors, then commits on success
+    failNextPreview = true;
+    nodes.get("allowPreviewToggle")!.checked = true;
+    nodes.get("allowPreviewToggle")!.dispatch("change");
+    await new Promise((r) => setImmediate(r));
+    expect(nodes.get("allowPreviewToggle")!.checked).toBe(false);
+    expect(nodes.get("allowPreviewToggle")!.disabled).toBe(false);
+
+    throwNextPreview = true;
+    nodes.get("allowPreviewToggle")!.checked = true;
+    nodes.get("allowPreviewToggle")!.dispatch("change");
+    await new Promise((r) => setImmediate(r));
+    expect(nodes.get("allowPreviewToggle")!.checked).toBe(false);
+    expect(nodes.get("capFeedback")!.textContent).toContain("boom");
+
+    nodes.get("allowPreviewToggle")!.checked = true;
+    nodes.get("allowPreviewToggle")!.dispatch("change");
+    await new Promise((r) => setImmediate(r));
+    expect(nodes.get("allowPreviewToggle")!.checked).toBe(true);
+    expect(nodes.get("capFeedback")!.textContent).toContain("已立即生效");
+    expect(nodes.get("capFeedback")!.textContent).toContain("上方");
+    expect(assembled.indexOf('id="allowPreviewToggle"')).toBeGreaterThan(assembled.indexOf('id="capContainer"'));
+    expect(assembled).toContain('class="cli-tip-details"');
+
+    // rememberTokenToggle opens 3s modal; cancel and Escape revert with ZERO RPCs; confirm never sends unverified tokenInput value
+    const callsBeforeModal = rpcCalls.length;
+    nodes.get("tokenInput")!.value = "unverified-input-token-1234";
+    nodes.get("rememberTokenToggle")!.checked = true;
+    nodes.get("rememberTokenToggle")!.dispatch("change");
+    expect(nodes.get("rememberTokenModal")!.className).toContain("show");
+    (nodes.get("rememberTokenCancelBtn") as unknown as { onclick: () => void }).onclick();
+    await new Promise((r) => setImmediate(r));
+    expect(nodes.get("rememberTokenToggle")!.checked).toBe(false);
+    expect(rpcCalls.length).toBe(callsBeforeModal);
+
+    nodes.get("rememberTokenToggle")!.checked = true;
+    nodes.get("rememberTokenToggle")!.dispatch("change");
+    expect(nodes.get("rememberTokenModal")!.className).toContain("show");
+    for (const fn of [...docKeyListeners]) fn({ key: "Escape", preventDefault() {} });
+    await new Promise((r) => setImmediate(r));
+    expect(nodes.get("rememberTokenModal")!.className).not.toContain("show");
+    expect(nodes.get("rememberTokenToggle")!.checked).toBe(false);
+    expect(rpcCalls.length).toBe(callsBeforeModal);
+
+    nodes.get("rememberTokenToggle")!.checked = true;
+    nodes.get("rememberTokenToggle")!.dispatch("change");
+    expect(nodes.get("rememberTokenConfirmBtn")!.disabled).toBe(true);
+    expect(nodes.get("rememberTokenConfirmBtn")!.textContent).toContain("3s");
+    intervalTick?.();
+    expect(nodes.get("rememberTokenConfirmBtn")!.textContent).toContain("2s");
+    intervalTick?.();
+    expect(nodes.get("rememberTokenConfirmBtn")!.textContent).toContain("1s");
+    intervalTick?.();
+    expect(nodes.get("rememberTokenConfirmBtn")!.disabled).toBe(false);
+    (nodes.get("rememberTokenConfirmBtn") as unknown as { onclick: () => void }).onclick();
+    await new Promise((r) => setImmediate(r));
+    const tokCalls = rpcCalls.filter((c) => c.action === "set_token_options");
+    expect(tokCalls).toEqual([{ action: "set_token_options", rememberToken: true, autoConnect: false, confirmRisk: true }]);
+    expect(nodes.get("autoConnectToggle")!.disabled).toBe(false);
+
+    // autoConnectToggle toggles ON cleanly
+    nodes.get("autoConnectToggle")!.checked = true;
+    nodes.get("autoConnectToggle")!.dispatch("change");
+    await new Promise((r) => setImmediate(r));
+    expect(nodes.get("autoConnectToggle")!.checked).toBe(true);
+    expect(rpcCalls.filter((c) => c.action === "set_token_options")).toHaveLength(2);
+
+    // clearSavedTokenBtn clears state cleanly
+    nodes.get("clearSavedTokenBtn")!.dispatch("click");
+    await new Promise((r) => setImmediate(r));
+    expect(nodes.get("rememberTokenToggle")!.checked).toBe(false);
+    expect(nodes.get("autoConnectToggle")!.disabled).toBe(true);
   });
 });

@@ -1,6 +1,6 @@
 {
   "name": "jlceda-typed-mcp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Capability-gated, strongly typed MCP toolchain for JLCEDA Pro / EasyEDA Pro",
   "license": "LicenseRef-MITNC-1.0 OR AGPL-3.0-or-later",

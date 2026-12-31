@@ -14,7 +14,15 @@ const UI_CONTROL_CHAR_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u061c\u200e\u20
 
 const SourceImportShape = {
   session: z.string().min(1).max(128),
-  action: z.enum(["pcb_set_netlist", "sch_set_netlist", "pcb_import_changes", "sch_import_changes"]),
+  action: z.enum([
+    "pcb_set_netlist",
+    "sch_set_netlist",
+    "pcb_import_changes",
+    "sch_import_changes",
+    "symbol_update_source",
+    "footprint_update_source",
+    "set_document_source",
+  ]),
   params: z.array(SafeParamValue).max(8),
   timeoutMs: z.number().int().min(1000).max(120_000).optional(),
 };
@@ -87,6 +95,9 @@ const IMPORT_MAP: Record<string, [string, string]> = {
   sch_set_netlist: ["sch_Netlist", "setNetlist"],
   pcb_import_changes: ["pcb_Document", "importChanges"],
   sch_import_changes: ["sch_Document", "importChanges"],
+  symbol_update_source: ["lib_Symbol", "updateDocumentSource"],
+  footprint_update_source: ["lib_Footprint", "updateDocumentSource"],
+  set_document_source: ["sys_FileManager", "setDocumentSource"],
 };
 
 function readOpts(input: Record<string, unknown>): { session?: string; timeoutMs?: number } {
@@ -109,7 +120,8 @@ function mutOpts(input: Record<string, unknown>): { session: string; mutating: t
 export const SYSTEM_TOOLS: readonly RegisteredToolDef[] = [
   {
     name: "eda_source_import",
-    description: "Set netlists or import SCH/PCB changes (opt-in high-risk design.source_import).",
+    description:
+      "Set netlists, import SCH/PCB changes (pcb_import_changes -> pcb_Document.importChanges, sch_import_changes -> sch_Document.importChanges), or update symbol/footprint/document source strings (opt-in high-risk design.source_import).",
     capability: "design.source_import",
     mutating: true,
     inputShape: SourceImportShape,
@@ -230,7 +242,8 @@ export const SYSTEM_TOOLS: readonly RegisteredToolDef[] = [
                 ok: false,
                 code: "capability_disabled",
                 capability: "host.fs_read_allowlist",
-                message: `eda_cli_lifecycle(open) with "${key}" requires capability "host.fs_read_allowlist".`,
+                message: `Server policy denied eda_cli_lifecycle(open) with "${key}": requires capability "host.fs_read_allowlist".`,
+                details: { deniedBy: "server" },
               });
             }
             const check = validateHostPath(val, { allowedHostDirs: ctx.allowedHostDirs, mode: "read" });

@@ -13,7 +13,7 @@
   <header>
     <div>
       <h1>AI 助手桥接设置（jlceda-typed-mcp-bridge）</h1>
-      <p class="subtitle">只允许连接本机电脑上的转接程序；连接口令仅临时放在内存中，不会保存到硬盘。</p>
+      <p class="subtitle">只允许连接本机电脑上的转接程序；连接口令默认仅存内存，可按需开启本机记住口令。</p>
     </div>
     <div>
       <span id="envText" class="note"></span>
@@ -33,7 +33,16 @@
           <strong>第 1 步 · 准备转接程序并接入 AI 工具</strong>
           <button id="exportBundleBtn" class="primary" type="button">导出转接程序 (.zip)</button>
         </div>
-        <p class="note">需 Node.js &gt;= 22.12.0（无 .exe；仅桌面版可免装插件，直连官方 CLI）。点右上角导出后，复制下方提示词发给 AI（Cursor / Claude Code 等）即可自动配好。</p>
+        <details class="cli-tip-details">
+          <summary title="点击展开官方 CLI（--adapter cli）免插件直连用法">仅用桌面版？免装插件、零口令直连官方 CLI（<code>--adapter cli</code>）· 查看说明</summary>
+          <div class="cli-tip-body">
+            <div>解压上方的转接程序后，无需安装本插件（<code>--cli-path</code> 模式零口令），直接在 MCP 客户端启动命令中运行：</div>
+            <code class="cli-tip-cmd">node &lt;解压路径&gt;/dist/server.js --transport stdio --adapter cli --preset review --cli-path "&lt;lceda-pro路径&gt;"</code>
+            <div><strong>注意：</strong><code>--adapter cli</code> 与 <code>--adapter ext</code> 互斥——CLI 模式不会启动本机 WebSocket 桥接端口（默认 8765），运行时本插件无法连接。</div>
+            <div>详细参数（含 <code>--cli-mcp-url</code> 可能需 <code>JLCEDA_CLI_MCP_TOKEN</code>、<code>--config</code> 与 <code>mcpServers</code> 示例）见文档：<code>https://github.com/hxl9654/jlceda-typed-mcp-bridge#快速开始cli-适配器</code></div>
+          </div>
+        </details>
+        <p class="note">需 Node.js &gt;= 22.12.0（无 .exe）。点右上角导出后，复制下方提示词发给 AI（Cursor / Claude Code 等）即可自动配好。</p>
         <div style="margin-top:6px;">
           <textarea id="aiPromptPreview" rows="9" aria-label="AI 接入提示词" readonly></textarea>
         </div>
@@ -71,9 +80,21 @@
         <div class="row">
           <div class="grow">
             <label class="field" for="tokenInput">连接口令（由你或 AI 随机生成，≥ 16 位，无需去嘉立创申请）</label>
-            <input id="tokenInput" type="password" placeholder="粘贴口令（仅存内存不落盘；留空可沿用当前内存口令）" spellcheck="false" autocomplete="off" />
+            <input id="tokenInput" type="password" placeholder="粘贴口令（默认仅存内存不落盘；留空可沿用当前内存口令）" spellcheck="false" autocomplete="off" />
           </div>
         </div>
+        <div class="token-opts">
+          <label class="inline-check">
+            <input id="rememberTokenToggle" type="checkbox" />
+            记住口令（明文，仅限个人电脑）
+          </label>
+          <label class="inline-check">
+            <input id="autoConnectToggle" type="checkbox" disabled />
+            启动时自动连接
+          </label>
+          <button id="clearSavedTokenBtn" class="subtle" type="button" disabled>清除已保存口令</button>
+        </div>
+        <div id="tokenPersistenceNote" class="note" style="margin:-2px 0 8px;">当前未保存口令，仅临时放在内存中。</div>
         <div class="row">
           <button id="saveBtn" type="button">保存地址</button>
           <button id="connectBtn" class="primary" type="button">连接 AI 助手</button>
@@ -116,6 +137,12 @@
         </div>
         <p class="note" style="margin:2px 0 6px;">灰色条目为「仅桌面命令行可用」或「扩展模式下暂不可用」，不可勾选；开启高风险或删除权限前请先备份工程。</p>
         <div id="capContainer"></div>
+        <div class="preview-footer">
+          <label class="toggle-line" style="font-size:11px;color:#fcd34d;display:flex;align-items:center;gap:6px;cursor:pointer;">
+            <input id="allowPreviewToggle" type="checkbox" style="margin:0;" />
+            <span>允许预览接口（<code>preview_*</code>，未在 <code>doc.api@4.1.148</code> 收录；需与上方对应权限同时开启）</span>
+          </label>
+        </div>
       </div>
     </section>
   </main>
@@ -128,6 +155,23 @@
       <div class="modal-actions">
         <button id="criticalCancelBtn" type="button">取消</button>
         <button id="criticalConfirmBtn" class="danger" type="button" disabled>确认开启（3s）</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="rememberTokenModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="rememberTokenModalTitle">
+    <div class="modal-box warn-box">
+      <h2 id="rememberTokenModalTitle" class="modal-title warn-title">确认在此设备「记住连接口令」？</h2>
+      <p class="note" style="margin:0;font-size:12px;color:#fef3c7;">开启后可减少每次重启重填口令，但请确认你已了解以下风险：</p>
+      <ul class="modal-list warn-list">
+        <li>连接口令将以<strong>明文</strong>保存在编辑器扩展配置（<code>sys_Storage</code>）中。</li>
+        <li>同用户权限下的其他本机程序可能读取该口令。</li>
+        <li>嘉立创官方未明确账号登录后是否会<strong>云端同步</strong>扩展配置，或随配置导出/备份一并带走。</li>
+        <li>请勿用于公用或他人电脑；建议保持默认只读并与服务端 <code>preset</code> 双重限制配合使用，不再使用时点击「清除已保存口令」。</li>
+      </ul>
+      <div class="modal-actions">
+        <button id="rememberTokenCancelBtn" type="button">取消</button>
+        <button id="rememberTokenConfirmBtn" class="warn" type="button" disabled>确认记住口令（3s）</button>
       </div>
     </div>
   </div>

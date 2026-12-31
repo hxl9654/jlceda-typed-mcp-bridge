@@ -23,12 +23,32 @@ const FsReadSchema = z.object(FsReadShape);
 
 const ExportSaveRawShape = {
   session: z.string().min(1).max(128),
+  action: z.enum(["save", "mkdir"]).optional(),
   directory: z.string().min(1).max(1024),
-  fileName: z.string().min(1).max(255),
+  fileName: z.string().min(1).max(255).optional(),
   contentBase64: z.string().max(MAX_BASE64_PAYLOAD_CHARS).optional(),
   contentText: z.string().max(MAX_TEXT_PAYLOAD_CHARS).optional(),
   timeoutMs: z.number().int().min(1000).max(120_000).optional(),
 };
+
+const ExportSaveOrMkdirSchema = z
+  .object(ExportSaveRawShape)
+  .superRefine((val, ctx) => {
+    if (val.action === "mkdir") {
+      for (const extra of ["fileName", "contentBase64", "contentText"] as const) {
+        if (val[extra] !== undefined) {
+          ctx.addIssue({ code: "custom", message: `${extra} is not allowed for action="mkdir"`, path: [extra] });
+        }
+      }
+      return;
+    }
+    const parsed = ExportSaveInputSchema.safeParse(val);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) {
+        ctx.addIssue({ code: "custom", message: issue.message, path: issue.path });
+      }
+    }
+  });
 
 function readOpts(input: Record<string, unknown>): { session: string; requireUserSession: true; timeoutMs?: number } {
   return {
@@ -97,12 +117,45 @@ export const HOST_FS_TOOLS: readonly RegisteredToolDef[] = [
   {
     name: "eda_export_save",
     description:
-      "Persist an export file strictly inside configured allowedHostDirs with clean basename, symlink/ADS/8.3/UNC checks, and denied-extension blocking (opt-in host.fs_write_allowlist). Note: cross-process TOCTOU limits apply; .html/.htm/.svg return reviewRequired=true.",
+      "Persist an export file (action='save', default) or create a subdirectory (action='mkdir' -> sys_FileSystem.createDirectoryInFileSystem) strictly inside configured allowedHostDirs with clean basename, symlink/ADS/8.3/UNC checks, and denied-extension blocking (opt-in host.fs_write_allowlist). Note: cross-process TOCTOU limits apply; .html/.htm/.svg return reviewRequired=true.",
     capability: "host.fs_write_allowlist",
     mutating: true,
     inputShape: ExportSaveRawShape,
-    inputSchema: ExportSaveInputSchema,
+    inputSchema: ExportSaveOrMkdirSchema,
     handler: async (input, ctx) => {
+      if (input.action === "mkdir") {
+        const directory = String(input.directory);
+        const dirSyntax = precheckRawPathSyntax(directory);
+        if (!dirSyntax.ok) {
+          return jsonError({ ok: false, code: "path_denied", message: `Directory denied (${dirSyntax.code}): ${dirSyntax.message}` });
+        }
+        const sensitiveParent = hasSensitiveParentDir(directory);
+        if (sensitiveParent) {
+          return jsonError({ ok: false, code: "path_denied", message: `Directory inside sensitive "${sensitiveParent}" is forbidden` });
+        }
+        const dirGuard = validateHostPath(directory, { allowedHostDirs: ctx.allowedHostDirs, mode: "read" });
+        if (!dirGuard.ok) {
+          return jsonError({ ok: false, code: "path_denied", message: `Directory denied (${dirGuard.code}): ${dirGuard.message}` });
+        }
+        const resolvedSensitive = hasSensitiveParentDir(dirGuard.resolvedPath);
+        if (resolvedSensitive) {
+          return jsonError({ ok: false, code: "path_denied", message: `Directory inside sensitive "${resolvedSensitive}" is forbidden` });
+        }
+        const dirPosix = `${dirGuard.resolvedPath.replace(/\\/g, "/").replace(/\/+$/, "")}/`;
+        const res = await ctx.adapter.invokeEda(
+          "sys_FileSystem",
+          "createDirectoryInFileSystem",
+          { params: [dirPosix] },
+          {
+            session: String(input.session).trim(),
+            mutating: true,
+            requireUserSession: true,
+            ...(typeof input.timeoutMs === "number" ? { timeoutMs: input.timeoutMs } : {}),
+          },
+        );
+        return res.ok ? jsonOk({ created: res.data, resolvedPath: dirGuard.resolvedPath }) : fromAdapterResult(res);
+      }
+
       const fileName = String(input.fileName);
       const baseCheck = validateCleanBasename(fileName);
       if (!baseCheck.ok) {

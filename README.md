@@ -72,34 +72,34 @@ pnpm --filter @jlceda-typed-mcp/eda-extension package
 pnpm --filter @jlceda-typed-mcp/eda-extension package:smoke
 ```
 
-打包产物位于 `packages/eda-extension/build/jlceda-typed-mcp-bridge_v0.1.0.eext`（冒烟测试包为 `jlceda-typed-mcp-bridge-smoke_v0.1.0.eext`）。
+打包产物位于 `packages/eda-extension/build/jlceda-typed-mcp-bridge_v0.1.1.eext`（冒烟测试包为 `jlceda-typed-mcp-bridge-smoke_v0.1.1.eext`）。
 
 ### 免构建使用（GitHub Release 预构建包）
 
-如果不想在本地安装 `pnpm` 或编译源码，可直接前往 [GitHub Releases](https://github.com/hxl9654/jlceda-typed-mcp-bridge/releases/tag/v0.1.0) 下载预构建产物（仅需 **Node.js `>= 22.12.0`**）：
+如果不想在本地安装 `pnpm` 或编译源码，可直接前往 [GitHub Releases](https://github.com/hxl9654/jlceda-typed-mcp-bridge/releases/tag/v0.1.1) 下载预构建产物（仅需 **Node.js `>= 22.12.0`**）：
 
-- **MCP 服务端**：`jlceda-typed-mcp-server_v0.1.0.zip`（Windows 推荐）或 `jlceda-typed-mcp-server_v0.1.0.tar.gz`（Linux / macOS 推荐）——无符号链接，已包含运行时依赖、`dist/`、文档与许可证。
-- **`.eext` 扩展**：`jlceda-typed-mcp-bridge_v0.1.0.eext`（仅使用 `--adapter ext` 时需要）。
+- **MCP 服务端**：`jlceda-typed-mcp-server_v0.1.1.zip`（Windows 推荐）或 `jlceda-typed-mcp-server_v0.1.1.tar.gz`（Linux / macOS 推荐）——无符号链接，已包含运行时依赖、`dist/`、文档与许可证。
+- **`.eext` 扩展**：`jlceda-typed-mcp-bridge_v0.1.1.eext`（仅使用 `--adapter ext` 时需要）。
 - **校验文件**：`SHA256SUMS.txt`。
 
 下载后建议先校验完整性再解压运行：
 
 ```powershell
 # PowerShell（Windows）逐个核对哈希，应与 SHA256SUMS.txt 中对应行一致
-Get-FileHash .\jlceda-typed-mcp-server_v0.1.0.zip -Algorithm SHA256
-Get-FileHash .\jlceda-typed-mcp-bridge_v0.1.0.eext -Algorithm SHA256
+Get-FileHash .\jlceda-typed-mcp-server_v0.1.1.zip -Algorithm SHA256
+Get-FileHash .\jlceda-typed-mcp-bridge_v0.1.1.eext -Algorithm SHA256
 
 # 解压后直接启动（把下面源码示例中的 packages/mcp-server/dist/server.js 替换为 dist/server.js 即可）
-Expand-Archive .\jlceda-typed-mcp-server_v0.1.0.zip -DestinationPath .\jlceda-typed-mcp-server
-cd .\jlceda-typed-mcp-server\jlceda-typed-mcp-server_v0.1.0
+Expand-Archive .\jlceda-typed-mcp-server_v0.1.1.zip -DestinationPath .\jlceda-typed-mcp-server
+cd .\jlceda-typed-mcp-server\jlceda-typed-mcp-server_v0.1.1
 node dist/server.js --transport stdio --preset review --cli-path "C:\Program Files\lceda-pro\lceda-pro.exe"
 ```
 
 ```bash
 # Linux / macOS 校验与解压
 sha256sum -c --ignore-missing SHA256SUMS.txt
-tar -xzf jlceda-typed-mcp-server_v0.1.0.tar.gz
-cd jlceda-typed-mcp-server_v0.1.0
+tar -xzf jlceda-typed-mcp-server_v0.1.1.tar.gz
+cd jlceda-typed-mcp-server_v0.1.1
 node dist/server.js --transport stdio --preset review --cli-mcp-url "http://127.0.0.1:<port>/mcp"
 ```
 
@@ -141,7 +141,7 @@ node packages/mcp-server/dist/server.js `
     "jlceda-typed": {
       "command": "node",
       "args": [
-        "C:\\path\\to\\jlceda-typed-mcp-server_v0.1.0\\dist\\server.js",
+        "C:\\path\\to\\jlceda-typed-mcp-server_v0.1.1\\dist\\server.js",
         "--transport", "stdio",
         "--preset", "review",
         "--cli-path", "C:\\Program Files\\lceda-pro\\lceda-pro.exe",
@@ -177,6 +177,8 @@ node packages/mcp-server/dist/server.js `
 
 ## 使用 `.eext` 扩展适配器
 
+> **桌面版快速提示**：如果你只使用桌面客户端且不需要在编辑器面板里手动管理 28 项双层开关，可直接走上方的 `--adapter cli` 模式——**免装插件、免输口令**（AI 同样只看到强类型工具，看不到任意 JS）。**两种模式互斥**：`--adapter cli` 不会启动 WebSocket 桥接端口（默认 `8765`），处于 CLI 模式时 `.eext` 插件无法连接；网页版（Chrome / Firefox）或需要编辑器内双层开关时请改用 `--adapter ext`。
+
 1. **启动 MCP 服务端（桥接模式）**：
 
    ```powershell
@@ -190,9 +192,10 @@ node packages/mcp-server/dist/server.js `
    ```
 
 2. **在 JLCEDA Pro 中安装与连接**：
-   - 在扩展管理器中导入 `jlceda-typed-mcp-bridge_v0.1.0.eext`（**必须勾选「允许外部交互」**，**建议勾选「显示在顶部菜单」**，否则菜单会收纳在「高级」下）；
+   - 在扩展管理器中导入 `jlceda-typed-mcp-bridge_v0.1.1.eext`（**必须勾选「允许外部交互」**，**建议勾选「显示在顶部菜单」**，否则菜单会收纳在「高级」下）；
    - 打开顶部菜单 `MCP 桥接 → 设置面板...`（首次安装会自动弹出一次），左侧第 1 步可导出内置转接程序（`package:with-server` 构建）并一键复制完整 AI 接入提示词或 `mcpServers` JSON，左侧第 2 步单独配置并保存本机地址（默认 `ws://127.0.0.1:8765/bridge/ws`），右侧第 3 步单独配置 **权限预设**（默认 `只读` / `review`）与 28 项功能开关；
-   - 点击 **`连接 AI 助手`**（或顶部菜单 `连接 AI 助手`），输入与 `JLCEDA_EXT_BRIDGE_TOKEN` 一致的口令（≥ 16 位，仅驻留内存，不会写入 `extension.json` 或磁盘配置）；如需让 AI 执行写操作或高危操作，**需同时放开服务端 `--preset`/`overrides` 与插件面板第 3 步开关**。
+   - 点击 **`连接 AI 助手`**（或顶部菜单 `连接 AI 助手`），输入与 `JLCEDA_EXT_BRIDGE_TOKEN` 一致的口令（≥ 16 位，**默认仅驻留内存**；如需免重填，可在设置面板显式勾选「记住口令」并通过 3 秒风险确认弹窗，以明文单独存入 `sys_Storage` 的 `jlceda-typed-mcp.saved-token` 键——若当前已连接且已通过校验会立即保存当前会话口令，否则将在下次 `auth_ok` 握手成功后保存；官方未明确账号登录后是否云同步，请勿用于公用电脑，可随时点「清除已保存口令」删除；开启后再按需手动勾选「启动时自动连接」）；如需让 AI 执行写操作或高危操作，**需同时放开服务端 `--preset`/`overrides` 与插件面板第 3 步开关**。
+   - **预览接口独立门禁（`allowPreview` / `preview_*`）**：41 个声明于 `@jlceda/pro-api-types` 但未在 `doc.api@4.1.148` 收录的方法统一以 `preview_` 前缀暴露（标记 `[preview]`），默认关闭；需同时开启服务端 `--allow-preview`（或 JSON 配置 `"allowPreview": true`）与对应能力开关（`.eext` 模式下还须在第 3 步勾选「允许预览接口」），否则返回 `preview_disabled`。
    - **网页版兼容性**：已在 Chrome 与 Firefox 的 `https://pro.lceda.cn/editor`（`V4.1.148`）完成连接、绘图与全量制造文件导出实测；Edge 理论兼容（未实机测）；**Safari 不支持**（WebKit 拦截 `https://` → 明文 `ws://127.0.0.1`，macOS 请改用 Chrome / Edge 或桌面客户端）。
 
 3. **`.eext` 模式与浏览器版差异说明**：
@@ -209,6 +212,7 @@ node packages/mcp-server/dist/server.js `
 ```json
 {
   "preset": "review",
+  "allowPreview": false,
   "overrides": {
     "host.fs_write_allowlist": false
   },
@@ -248,6 +252,7 @@ node packages/mcp-server/dist/server.js `
 | `--transport <stdio\|http>` | — | `stdio` | MCP 服务端传输模式 |
 | `--adapter <cli\|ext>` | — | `cli` | 执行适配器类型 |
 | `--preset <review\|standard\|strict>` | — | `standard` | 能力预设 |
+| `--allow-preview` | — | `false` | 开启 `preview_*` 预览接口独立门禁（仍须同时开启对应能力开关） |
 | `--host <addr>` | — | `127.0.0.1` | HTTP 绑定地址（仅允许回环） |
 | `--port <num>` | — | `3781` | HTTP 监听端口 |
 | `--ext-host <addr>` | — | `127.0.0.1` | `.eext` WebSocket 桥接绑定地址（仅允许回环） |
@@ -281,7 +286,7 @@ node packages/mcp-server/dist/server.js `
 
 ## 已提供的强类型工具（29 个域级工具）
 
-为避免平铺工具数量膨胀挤占 AI 上下文，本服务采用 **「1 个一级工具 = 1 个能力开关 × 业务域 + 判别式 `action`」** 设计：`review` 预设仅暴露 **7** 个一级工具、`standard` 预设仅暴露 **15** 个、全量开启也仅 **29** 个，却覆盖 250+ 个 `4.1.148` 方法。未开启对应开关的工具不会出现在 `tools/list` 中，直接调用也会被拦截。
+为避免平铺工具数量膨胀挤占 AI 上下文，本服务采用 **「1 个一级工具 = 1 个能力开关 × 业务域 + 判别式 `action`」** 设计：`review` 预设仅暴露 **7** 个一级工具、`standard` 预设仅暴露 **15** 个、全量开启也仅 **29** 个，却覆盖 **546 个** `4.1.148` 常用方法与 **41 个**独立门禁预览接口（`preview_*`，共 **587** 个）。未开启对应开关的工具不会出现在 `tools/list` 中，直接调用也会被拦截；未开启 `allowPreview` 门禁时调用 `preview_*` 返回 `preview_disabled`。
 
 | 能力开关 | 工具名称 | 性质 | 覆盖动作（`action` / `kind`） |
 | --- | --- | --- | --- |
@@ -291,9 +296,9 @@ node packages/mcp-server/dist/server.js `
 | `design.read` | `eda_sch_read` | 只读 | 图元、`selected`、`page_info`、`netlist`、`drc_check`、`component_pins`、`component_props`、`component_ids`、`overlaps` |
 | `design.read` | `eda_pcb_read` | 只读 | 图元/层/叠层/`selected`/`netlist`/网络全集（长度/颜色/成员）/DRC 检查与规则/网络类/差分对/等长组/PadPair/DFM/飞线/自动任务状态与日志/区域图元查询 |
 | `design.read` | `eda_lib_read` | 只读 | 库列表、8 类检索，以及符号/封装 `get`/`source`/`geometry`/`render`（Base64） |
-| `design.read` | `eda_export_read` | 只读 | `screenshot` 及 11 种内存导出（BOM/网表/Gerber/PDF/DXF/坐标/3D/SVG/PNG） |
-| `design.sch_edit` | `eda_sch_edit` | 写 | 9 类图元与器件 `create`/`modify`/单图元 `delete`、`create_component`、`create_net_flag`、`create_net_port`、`create_short_circuit_flag`、`save` |
-| `design.pcb_edit` | `eda_pcb_primitive` | 写 | 8 类 PCB 图元 `create`/`modify`/单图元 `delete` |
+| `design.read` | `eda_export_read` | 只读 | `screenshot` 及制造/工程/库文件等多类内存导出（含 `preview_*`） |
+| `design.sch_edit` | `eda_sch_edit` | 写 | 12 类图元与器件 `create`/`modify`/单图元 `delete`（`attribute` 仅支持 `modify`）、`create_component`、`create_net_label`、`create_net_flag`、`create_net_port`、`create_short_circuit_flag`、`save` |
+| `design.pcb_edit` | `eda_pcb_primitive` | 写 | 15 类 PCB 图元 `create`/`modify`/单图元 `delete`（含 `component`/`pour`/`dimension`/`image`/`object` 等；`poured` 仅支持 `delete`，`attribute` 仅支持 `modify`/`delete`） |
 | `design.pcb_edit` | `eda_pcb_layer` | 写 | 图层 `add_custom`/`modify`/`lock`/`unlock`/`set_visible`/`set_invisible` |
 | `design.pcb_edit` | `eda_pcb_drc_edit` | 写 | 网络类、差分对、等长组、PadPair 组及 DRC 规则创建/修改/保存（不含 `delete*`/`remove*`） |
 | `design.pcb_edit` | `eda_pcb_doc_edit` | 写 | 命令组事务（`begin`/`commit`/`rollback`/`undo`/`redo`）、网络色/高亮/选择、自动任务/扇出启停取消、`save` |
@@ -309,7 +314,7 @@ node packages/mcp-server/dist/server.js `
 | `design.bom_template` | `eda_bom_template_delete` | 高危写 | 删除 BOM 模板（默认关闭） |
 | `design.session_destroy` | `eda_document_close` | 高危写 | 关闭打开的文档标签页（默认关闭） |
 | `host.fs_read_allowlist` | `eda_fs_read` | 读 | 白名单目录内枚举/存在性/读取（正斜杠规范化；拒绝敏感目录与敏感 dotfiles）及路径查询（`documents_path`/`eda_path`/`libraries_paths`/`projects_paths` 会返回宿主路径信息，默认关闭） |
-| `host.fs_write_allowlist` | `eda_export_save` | 写 | 经路径、敏感父目录与后缀校验后写入 `allowedHostDirs` 目录内（正斜杠目录 URI，单次载荷上限 10 MiB，默认关闭） |
+| `host.fs_write_allowlist` | `eda_export_save` | 写 | 经路径、敏感父目录与后缀校验后写入 `allowedHostDirs` 目录内（正斜杠目录 URI，单次载荷上限 10 MiB；支持 `action="mkdir"` 创建白名单内目录，默认关闭） |
 | `host.account_env_logs` | `eda_account_env` | 写（含只读查询） | 查询 `auth.status`（脱敏）/用户信息（需 user 会话）或清空日志（默认关闭） |
 | `ui.dialogs` | `eda_ui_notify` | 写（UI 交互） | 显示 Toast 提示或信息框（剥离控制/双向字符，需 user 会话，默认关闭） |
 | `escape.cli_lifecycle` | `eda_cli_lifecycle` | 高危 | CLI 生命周期控制：`open`（含路径参数时另需 `host.fs_read_allowlist` 与白名单校验）/`mode_switch`（枚举校验，且用户 GUI 会话被上游锁定时返回 `MODE_SWITCH_LOCKED`）/`activate`/`stop`（默认关闭，仅 CLI） |
@@ -333,6 +338,8 @@ node packages/mcp-server/dist/server.js `
    这类文件在部分查看器中可能存在主动内容风险，标记仅作提醒，工具本身不对文件内容执行安全清洗。建议结合隔离环境或无脚本查看器核查。
 6. **`.eext` 浏览器版无法保存文件到本地路径**  
    浏览器版不具备 `sys_FileSystem` 接口，请改用 `eda_export_read` 获取内存 Base64 / Blob 数据并由外层应用按需保存。
+7. **`.eext` 插件点击连接一直连不上**  
+   请确认转接程序是以 `--adapter ext` 启动，且地址、端口（默认 `8765`）与口令一致；**`--adapter cli` 模式不会监听 WebSocket 桥接端口**，与 `.eext` 插件互斥，CLI 模式下插件一定无法连接。
 
 ---
 
