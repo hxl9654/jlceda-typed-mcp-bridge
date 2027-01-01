@@ -1,6 +1,6 @@
 {
   "name": "@jlceda-typed-mcp/mcp-server",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Standalone capability-gated MCP server for JLCEDA Pro / EasyEDA Pro (stdio + authenticated loopback Streamable HTTP)",
   "license": "LicenseRef-MITNC-1.0 OR AGPL-3.0-or-later",
   "type": "module",

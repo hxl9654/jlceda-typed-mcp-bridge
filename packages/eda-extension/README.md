@@ -73,12 +73,12 @@
 
 ### 第一步：安装并启用插件
 
-1. 在嘉立创 EDA 专业版中打开 **高级 → 扩展管理器 → 导入**，选择 `jlceda-typed-mcp-bridge_v0.1.1.eext`。
+1. 在嘉立创 EDA 专业版中打开 **高级 → 扩展管理器 → 导入**，选择 `jlceda-typed-mcp-bridge_v0.1.2.eext`。
 2. 在“已安装”列表中启用它，**必须勾选「允许外部交互」**（否则插件无法连到电脑端的转接程序）；**建议勾选「显示在顶部菜单」**（否则插件菜单会收纳在「高级」菜单下，不如顶栏明显）。
 
 ### 第二步：在电脑上下载并启动转接程序
 
-1. 如果安装的是包含转接程序的完整版扩展包，可直接打开 **MCP 桥接 → 设置面板...** 点击 **「导出转接程序 (.zip)」**；否则前往 [GitHub Releases](https://github.com/hxl9654/jlceda-typed-mcp-bridge/releases) 下载对应系统的预构建包（Windows 推荐 `jlceda-typed-mcp-server_v0.1.1.zip`，macOS/Linux 推荐 `.tar.gz`），解压即可运行（电脑需安装 Node.js `>= 22.12.0`）。
+1. 如果安装的是包含转接程序的完整版扩展包，可直接打开 **MCP 桥接 → 设置面板...** 点击 **「导出转接程序 (.zip)」**；否则前往 [GitHub Releases](https://github.com/hxl9654/jlceda-typed-mcp-bridge/releases) 下载对应系统的预构建包（Windows 推荐 `jlceda-typed-mcp-server_v0.1.2.zip`，macOS/Linux 推荐 `.tar.gz`），解压即可运行（电脑需安装 Node.js `>= 22.12.0`）。
 2. 在设置面板左侧第 1 步可直接点击 **「复制接入提示词」**（推荐直接发给 AI 自动配好，口令由你或 AI 随机生成且无需去嘉立创申请），也可展开手动配置复制 `mcpServers` JSON（口令始终保持占位符，避免误泄露）；如需手动启动转接程序：
 
 ```powershell

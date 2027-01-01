@@ -67,7 +67,10 @@ jobs:
               if (@($names | Where-Object { $_ -match "^iframe/src(/|$)" }).Count -gt 0) {
                 throw "Raw iframe/src directory must not be included in $pkgPath"
               }
-              foreach ($req in @("extension.json", "README.md", "CHANGELOG.md", "dist/index.js", "iframe/settings.html", "images/logo.png", "images/banner.jpg", "LICENSE", "LICENSE-MITNC-1.0", "LICENSE-AGPL-3.0-or-later")) {
+              if (@($names | Where-Object { $_ -match "(^|/)banner\.[^/]+$" }).Count -gt 0) {
+                throw "Banner image must not be included in $pkgPath"
+              }
+              foreach ($req in @("extension.json", "README.md", "CHANGELOG.md", "dist/index.js", "iframe/settings.html", "images/logo.png", "LICENSE", "LICENSE-MITNC-1.0", "LICENSE-AGPL-3.0-or-later")) {
                 if ($names -cnotcontains $req) {
                   throw "Missing required entry '$req' in $pkgPath"
                 }

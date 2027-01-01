@@ -278,7 +278,7 @@ try {
     }
   };
 
-  client = new Client({ name: "jlceda-ext-bundle-e2e", version: "0.1.1" });
+  client = new Client({ name: "jlceda-ext-bundle-e2e", version: "0.1.2" });
   const [, port] = await Promise.all([client.connect(transport), portPromise]);
 
   const callTool = async (name, args) => {

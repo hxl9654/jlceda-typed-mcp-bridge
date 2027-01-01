@@ -12,8 +12,17 @@ const DIST_DIR = path.join(EXT_ROOT, "dist");
 const BUILD_DIR = path.join(EXT_ROOT, "build");
 const BUNDLE_ONLY = process.argv.includes("--bundle-only");
 const IS_SMOKE = process.argv.includes("--smoke");
+const IS_MANUAL = process.argv.includes("--manual");
 const WITH_SERVER_BUNDLE = process.argv.includes("--with-server-bundle");
 const DEFAULT_SMOKE_UUID = "a19d3e5b7c2f4810b6d4e2a8c3f19075";
+const DEFAULT_MANUAL_UUID = "e4b7c2d9f1a64830b5e8d1c7a2f94618";
+type BuildProfile = "release" | "smoke" | "manual";
+const BUILD_PROFILE: BuildProfile = IS_SMOKE ? "smoke" : IS_MANUAL ? "manual" : "release";
+const PROFILE_META = {
+  release: { suffix: "", menuIdSuffix: "", menuLabel: "", displayLabel: "", distSubdir: "", stageSubdir: "stage", settingsTopic: "jlceda-typed-mcp.settings" },
+  smoke: { suffix: "-smoke", menuIdSuffix: "Smoke", menuLabel: "（测试版）", displayLabel: "（自动化测试版）", distSubdir: "smoke-dist", stageSubdir: "stage-smoke", settingsTopic: "jlceda-typed-mcp-smoke.settings" },
+  manual: { suffix: "-manual", menuIdSuffix: "Manual", menuLabel: "（人工测试版）", displayLabel: "（人工测试版）", distSubdir: "manual-dist", stageSubdir: "stage-manual", settingsTopic: "jlceda-typed-mcp-manual.settings" },
+} as const;
 const SERVER_BUNDLE_ASSET_REL = "assets/jlceda-typed-mcp-server.zip";
 
 function getFlagValue(flag: string): string | undefined {
@@ -26,11 +35,12 @@ function getFlagValue(flag: string): string | undefined {
   return val;
 }
 
-interface ExtensionManifest {
+export interface ExtensionManifest {
   name: string;
   uuid: string;
   displayName?: string;
   version: string;
+  publisher?: unknown;
   repository?: {
     type?: unknown;
     url?: unknown;
@@ -70,8 +80,8 @@ function resolveInsideStage(stageDir: string, relPath: string, label: string): s
   return target;
 }
 
-function validateStagedPackage(stageDir: string, manifest: ExtensionManifest): void {
-  for (const field of ["name", "uuid", "displayName", "description", "version", "license", "entry"] as const) {
+export function validateStagedPackage(stageDir: string, manifest: ExtensionManifest): void {
+  for (const field of ["name", "uuid", "displayName", "description", "version", "publisher", "license", "entry"] as const) {
     const val = manifest[field];
     if (typeof val !== "string" || val.trim().length === 0) {
       throw new Error(`extension.json missing required non-empty string field "${field}"`);
@@ -217,30 +227,57 @@ function validateStagedPackage(stageDir: string, manifest: ExtensionManifest): v
   }
 }
 
-function buildEffectiveManifest(raw: ExtensionManifest): ExtensionManifest {
-  if (!IS_SMOKE) {
-    return raw;
+export interface BuildManifestOptions {
+  profile?: BuildProfile;
+  publisherOverride?: string;
+  profileUuid?: string;
+}
+
+export function buildEffectiveManifest(raw: ExtensionManifest, opts?: BuildManifestOptions): ExtensionManifest {
+  const profile = opts?.profile ?? BUILD_PROFILE;
+  const publisherOverride = opts !== undefined ? opts.publisherOverride : getFlagValue("--publisher");
+  let baseManifest = raw;
+  if (publisherOverride !== undefined) {
+    const trimmed = publisherOverride.trim();
+    if (!trimmed) {
+      throw new Error("--publisher must be a non-empty string");
+    }
+    baseManifest = { ...raw, publisher: trimmed };
   }
-  const smokeUuid = getFlagValue("--smoke-uuid")?.trim() || DEFAULT_SMOKE_UUID;
-  if (!/^[a-f0-9]{32}$/i.test(smokeUuid)) {
-    throw new Error(`Invalid --smoke-uuid (expected 32 hex chars): ${smokeUuid}`);
+  if (profile === "release") {
+    return baseManifest;
   }
-  if (smokeUuid.toLowerCase() === String(raw.uuid).toLowerCase()) {
-    throw new Error("Smoke UUID must differ from production extension UUID so both can coexist.");
+  const meta = PROFILE_META[profile];
+  const uuidFlag = profile === "smoke" ? "--smoke-uuid" : "--manual-uuid";
+  const defaultUuid = profile === "smoke" ? DEFAULT_SMOKE_UUID : DEFAULT_MANUAL_UUID;
+  const otherDefaultUuid = profile === "smoke" ? DEFAULT_MANUAL_UUID : DEFAULT_SMOKE_UUID;
+  const otherLabel = profile === "smoke" ? "manual" : "smoke";
+  // Note: only default smoke/manual/release UUIDs are cross-checked here;
+  // custom UUID overrides must be kept distinct manually.
+  const rawUuid = opts !== undefined ? opts.profileUuid : getFlagValue(uuidFlag);
+  const profileUuid = rawUuid?.trim() || defaultUuid;
+  if (!/^[a-f0-9]{32}$/i.test(profileUuid)) {
+    throw new Error(`Invalid ${uuidFlag} (expected 32 hex chars): ${profileUuid}`);
+  }
+  if (profileUuid.toLowerCase() === String(baseManifest.uuid).toLowerCase()) {
+    throw new Error(`${profile} UUID must differ from release extension UUID so both can coexist.`);
+  }
+  if (profileUuid.toLowerCase() === otherDefaultUuid.toLowerCase()) {
+    throw new Error(`${profile} UUID must differ from default ${otherLabel} UUID so all three can coexist.`);
   }
 
   const nextMenus: ExtensionManifest["headerMenus"] = {};
-  if (raw.headerMenus && typeof raw.headerMenus === "object") {
-    for (const [scope, groups] of Object.entries(raw.headerMenus)) {
+  if (baseManifest.headerMenus && typeof baseManifest.headerMenus === "object") {
+    for (const [scope, groups] of Object.entries(baseManifest.headerMenus)) {
       nextMenus[scope] = groups.map((group) => ({
         ...group,
-        id: `${group.id}Smoke`,
-        title: `${group.title}（测试版）`,
+        id: `${group.id}${meta.menuIdSuffix}`,
+        title: `${group.title}${meta.menuLabel}`,
         ...(Array.isArray(group.menuItems)
           ? {
               menuItems: group.menuItems.map((item) => ({
                 ...item,
-                ...(typeof item.id === "string" ? { id: `${item.id}Smoke` } : {}),
+                ...(typeof item.id === "string" ? { id: `${item.id}${meta.menuIdSuffix}` } : {}),
               })),
             }
           : {}),
@@ -249,11 +286,11 @@ function buildEffectiveManifest(raw: ExtensionManifest): ExtensionManifest {
   }
 
   return {
-    ...raw,
-    name: `${raw.name}-smoke`,
-    uuid: smokeUuid.toLowerCase(),
-    displayName: `${raw.displayName ?? raw.name}（自动化测试版）`,
-    ...(raw.headerMenus ? { headerMenus: nextMenus } : {}),
+    ...baseManifest,
+    name: `${baseManifest.name}${meta.suffix}`,
+    uuid: profileUuid.toLowerCase(),
+    displayName: `${baseManifest.displayName ?? baseManifest.name}${meta.displayLabel}`,
+    ...(baseManifest.headerMenus ? { headerMenus: nextMenus } : {}),
   };
 }
 
@@ -604,21 +641,36 @@ function buildEmbeddedServerZip(version: string, outZipPath: string): void {
 }
 
 async function main(): Promise<void> {
+  if (IS_SMOKE && IS_MANUAL) {
+    throw new Error("--smoke and --manual cannot be used together.");
+  }
   if (!IS_SMOKE && process.argv.includes("--smoke-uuid")) {
     throw new Error("--smoke-uuid can only be used together with --smoke.");
   }
+  if (!IS_MANUAL && process.argv.includes("--manual-uuid")) {
+    throw new Error("--manual-uuid can only be used together with --manual.");
+  }
+  if (BUNDLE_ONLY && process.argv.includes("--publisher")) {
+    throw new Error("--publisher cannot be combined with --bundle-only.");
+  }
+  const cliPublisher = getFlagValue("--publisher");
+  if (cliPublisher !== undefined && !cliPublisher.trim()) {
+    throw new Error("--publisher must be a non-empty string");
+  }
+  // Manual test builds intentionally allow --with-server-bundle so testers can export/run the embedded server directly.
   if (IS_SMOKE && WITH_SERVER_BUNDLE) {
     throw new Error("--with-server-bundle cannot be combined with --smoke.");
   }
+  const meta = PROFILE_META[BUILD_PROFILE];
   const rawManifest = JSON.parse(fs.readFileSync(path.join(EXT_ROOT, "extension.json"), "utf8")) as ExtensionManifest;
   const safeIdRe = /^[A-Za-z0-9._-]+$/;
   const safeNameRe = /^[a-z0-9-]{5,30}$/;
   if (
     typeof rawManifest.name !== "string" ||
     !safeNameRe.test(rawManifest.name) ||
-    (IS_SMOKE && !safeNameRe.test(`${rawManifest.name}-smoke`))
+    (BUILD_PROFILE !== "release" && !safeNameRe.test(`${rawManifest.name}${meta.suffix}`))
   ) {
-    throw new Error(`Invalid extension manifest name (or smoke suffix exceeds 30 chars): ${String(rawManifest.name)}`);
+    throw new Error(`Invalid extension manifest name (or ${BUILD_PROFILE} suffix exceeds 30 chars): ${String(rawManifest.name)}`);
   }
   if (typeof rawManifest.uuid !== "string" || !/^[a-f0-9]{32}$/i.test(rawManifest.uuid)) {
     throw new Error(`Invalid extension manifest uuid: ${String(rawManifest.uuid)}`);
@@ -631,7 +683,7 @@ async function main(): Promise<void> {
   ) {
     throw new Error(`Invalid extension manifest version: ${String(rawManifest.version)}`);
   }
-  const outDistDir = IS_SMOKE ? path.join(BUILD_DIR, "smoke-dist") : DIST_DIR;
+  const outDistDir = BUILD_PROFILE === "release" ? DIST_DIR : path.join(BUILD_DIR, meta.distSubdir);
   fs.mkdirSync(outDistDir, { recursive: true });
   const outJs = path.join(outDistDir, "index.js");
 
@@ -650,7 +702,8 @@ async function main(): Promise<void> {
     sourcemap: false,
     minify: false,
     define: {
-      __JLCEDA_SMOKE_BUILD__: IS_SMOKE ? "true" : "false",
+      __JLCEDA_BUILD_PROFILE__: JSON.stringify(BUILD_PROFILE),
+      __JLCEDA_SMOKE_BUILD__: BUILD_PROFILE === "smoke" ? "true" : "false",
       __JLCEDA_EXT_VERSION__: JSON.stringify(String(rawManifest.version ?? "0.0.0")),
     },
     logLevel: "info",
@@ -675,7 +728,7 @@ async function main(): Promise<void> {
     );
   }
 
-  const stageDir = path.join(BUILD_DIR, IS_SMOKE ? "stage-smoke" : "stage");
+  const stageDir = path.join(BUILD_DIR, meta.stageSubdir);
   const outEext = path.join(BUILD_DIR, `${manifest.name}_v${manifest.version}.eext`);
   const zipTmp = `${outEext}.zip`;
 
@@ -695,7 +748,7 @@ async function main(): Promise<void> {
     }
     const stagedIframeDir = path.join(stageDir, "iframe");
     fs.mkdirSync(stagedIframeDir, { recursive: true });
-    const settingsTopic = IS_SMOKE ? "jlceda-typed-mcp-smoke.settings" : "jlceda-typed-mcp.settings";
+    const settingsTopic = meta.settingsTopic;
     const assembledHtml = assembleSettingsHtml(iframeSrcDir);
     const { html } = transformSettingsHtml(assembledHtml, settingsTopic);
     fs.writeFileSync(path.join(stagedIframeDir, "settings.html"), html, "utf8");
@@ -727,11 +780,11 @@ async function main(): Promise<void> {
     createZipFromDir(stageDir, zipTmp);
     fs.renameSync(zipTmp, outEext);
 
-    console.log(`[OK] Packaged ${outEext} (name=${manifest.name}, uuid=${manifest.uuid}, withServer=${WITH_SERVER_BUNDLE})`);
+    console.log(`[OK] Packaged ${outEext} (profile=${BUILD_PROFILE}, name=${manifest.name}, uuid=${manifest.uuid}, withServer=${WITH_SERVER_BUNDLE})`);
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
     fs.rmSync(zipTmp, { force: true });
-    if (IS_SMOKE && !BUNDLE_ONLY) {
+    if (BUILD_PROFILE !== "release" && !BUNDLE_ONLY) {
       fs.rmSync(outDistDir, { recursive: true, force: true });
     }
   }

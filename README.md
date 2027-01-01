@@ -72,34 +72,34 @@ pnpm --filter @jlceda-typed-mcp/eda-extension package
 pnpm --filter @jlceda-typed-mcp/eda-extension package:smoke
 ```
 
-打包产物位于 `packages/eda-extension/build/jlceda-typed-mcp-bridge_v0.1.1.eext`（冒烟测试包为 `jlceda-typed-mcp-bridge-smoke_v0.1.1.eext`）。
+打包产物位于 `packages/eda-extension/build/jlceda-typed-mcp-bridge_v0.1.2.eext`（冒烟测试包为 `jlceda-typed-mcp-bridge-smoke_v0.1.2.eext`）。
 
 ### 免构建使用（GitHub Release 预构建包）
 
-如果不想在本地安装 `pnpm` 或编译源码，可直接前往 [GitHub Releases](https://github.com/hxl9654/jlceda-typed-mcp-bridge/releases/tag/v0.1.1) 下载预构建产物（仅需 **Node.js `>= 22.12.0`**）：
+如果不想在本地安装 `pnpm` 或编译源码，可直接前往 [GitHub Releases](https://github.com/hxl9654/jlceda-typed-mcp-bridge/releases/tag/v0.1.2) 下载预构建产物（仅需 **Node.js `>= 22.12.0`**）：
 
-- **MCP 服务端**：`jlceda-typed-mcp-server_v0.1.1.zip`（Windows 推荐）或 `jlceda-typed-mcp-server_v0.1.1.tar.gz`（Linux / macOS 推荐）——无符号链接，已包含运行时依赖、`dist/`、文档与许可证。
-- **`.eext` 扩展**：`jlceda-typed-mcp-bridge_v0.1.1.eext`（仅使用 `--adapter ext` 时需要）。
+- **MCP 服务端**：`jlceda-typed-mcp-server_v0.1.2.zip`（Windows 推荐）或 `jlceda-typed-mcp-server_v0.1.2.tar.gz`（Linux / macOS 推荐）——无符号链接，已包含运行时依赖、`dist/`、文档与许可证。
+- **`.eext` 扩展**：`jlceda-typed-mcp-bridge_v0.1.2.eext`（仅使用 `--adapter ext` 时需要）。
 - **校验文件**：`SHA256SUMS.txt`。
 
 下载后建议先校验完整性再解压运行：
 
 ```powershell
 # PowerShell（Windows）逐个核对哈希，应与 SHA256SUMS.txt 中对应行一致
-Get-FileHash .\jlceda-typed-mcp-server_v0.1.1.zip -Algorithm SHA256
-Get-FileHash .\jlceda-typed-mcp-bridge_v0.1.1.eext -Algorithm SHA256
+Get-FileHash .\jlceda-typed-mcp-server_v0.1.2.zip -Algorithm SHA256
+Get-FileHash .\jlceda-typed-mcp-bridge_v0.1.2.eext -Algorithm SHA256
 
 # 解压后直接启动（把下面源码示例中的 packages/mcp-server/dist/server.js 替换为 dist/server.js 即可）
-Expand-Archive .\jlceda-typed-mcp-server_v0.1.1.zip -DestinationPath .\jlceda-typed-mcp-server
-cd .\jlceda-typed-mcp-server\jlceda-typed-mcp-server_v0.1.1
+Expand-Archive .\jlceda-typed-mcp-server_v0.1.2.zip -DestinationPath .\jlceda-typed-mcp-server
+cd .\jlceda-typed-mcp-server\jlceda-typed-mcp-server_v0.1.2
 node dist/server.js --transport stdio --preset review --cli-path "C:\Program Files\lceda-pro\lceda-pro.exe"
 ```
 
 ```bash
 # Linux / macOS 校验与解压
 sha256sum -c --ignore-missing SHA256SUMS.txt
-tar -xzf jlceda-typed-mcp-server_v0.1.1.tar.gz
-cd jlceda-typed-mcp-server_v0.1.1
+tar -xzf jlceda-typed-mcp-server_v0.1.2.tar.gz
+cd jlceda-typed-mcp-server_v0.1.2
 node dist/server.js --transport stdio --preset review --cli-mcp-url "http://127.0.0.1:<port>/mcp"
 ```
 
@@ -141,7 +141,7 @@ node packages/mcp-server/dist/server.js `
     "jlceda-typed": {
       "command": "node",
       "args": [
-        "C:\\path\\to\\jlceda-typed-mcp-server_v0.1.1\\dist\\server.js",
+        "C:\\path\\to\\jlceda-typed-mcp-server_v0.1.2\\dist\\server.js",
         "--transport", "stdio",
         "--preset", "review",
         "--cli-path", "C:\\Program Files\\lceda-pro\\lceda-pro.exe",
@@ -192,7 +192,7 @@ node packages/mcp-server/dist/server.js `
    ```
 
 2. **在 JLCEDA Pro 中安装与连接**：
-   - 在扩展管理器中导入 `jlceda-typed-mcp-bridge_v0.1.1.eext`（**必须勾选「允许外部交互」**，**建议勾选「显示在顶部菜单」**，否则菜单会收纳在「高级」下）；
+   - 在扩展管理器中导入 `jlceda-typed-mcp-bridge_v0.1.2.eext`（**必须勾选「允许外部交互」**，**建议勾选「显示在顶部菜单」**，否则菜单会收纳在「高级」下）；
    - 打开顶部菜单 `MCP 桥接 → 设置面板...`（首次安装会自动弹出一次），左侧第 1 步可导出内置转接程序（`package:with-server` 构建）并一键复制完整 AI 接入提示词或 `mcpServers` JSON，左侧第 2 步单独配置并保存本机地址（默认 `ws://127.0.0.1:8765/bridge/ws`），右侧第 3 步单独配置 **权限预设**（默认 `只读` / `review`）与 28 项功能开关；
    - 点击 **`连接 AI 助手`**（或顶部菜单 `连接 AI 助手`），输入与 `JLCEDA_EXT_BRIDGE_TOKEN` 一致的口令（≥ 16 位，**默认仅驻留内存**；如需免重填，可在设置面板显式勾选「记住口令」并通过 3 秒风险确认弹窗，以明文单独存入 `sys_Storage` 的 `jlceda-typed-mcp.saved-token` 键——若当前已连接且已通过校验会立即保存当前会话口令，否则将在下次 `auth_ok` 握手成功后保存；官方未明确账号登录后是否云同步，请勿用于公用电脑，可随时点「清除已保存口令」删除；开启后再按需手动勾选「启动时自动连接」）；如需让 AI 执行写操作或高危操作，**需同时放开服务端 `--preset`/`overrides` 与插件面板第 3 步开关**。
    - **预览接口独立门禁（`allowPreview` / `preview_*`）**：41 个声明于 `@jlceda/pro-api-types` 但未在 `doc.api@4.1.148` 收录的方法统一以 `preview_` 前缀暴露（标记 `[preview]`），默认关闭；需同时开启服务端 `--allow-preview`（或 JSON 配置 `"allowPreview": true`）与对应能力开关（`.eext` 模式下还须在第 3 步勾选「允许预览接口」），否则返回 `preview_disabled`。

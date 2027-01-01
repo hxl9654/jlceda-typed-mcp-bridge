@@ -5,7 +5,13 @@ import path from "node:path";
 import vm from "node:vm";
 import { Linter } from "eslint";
 import { describe, expect, it } from "vitest";
-import { assembleSettingsHtml, transformSettingsHtml } from "../scripts/package-eext.js";
+import {
+  assembleSettingsHtml,
+  buildEffectiveManifest,
+  transformSettingsHtml,
+  validateStagedPackage,
+  type ExtensionManifest,
+} from "../scripts/package-eext.js";
 
 function writeFixtureDir(overrides: Record<string, string | null>): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "jlceda-iframe-src-"));
@@ -317,7 +323,7 @@ describe("eda-extension settings HTML packaging", () => {
     nodes.get("presetSelect")!.value = "review";
 
     const mockState = {
-      version: "0.1.1",
+      version: "0.1.2",
       instanceId: "a1b2c3",
       connected: true,
       activeUrl: "ws://127.0.0.1:8765/bridge/ws",
@@ -521,5 +527,66 @@ describe("eda-extension settings HTML packaging", () => {
     await new Promise((r) => setImmediate(r));
     expect(nodes.get("rememberTokenToggle")!.checked).toBe(false);
     expect(nodes.get("autoConnectToggle")!.disabled).toBe(true);
+  });
+
+  it("validates non-empty publisher and applies --publisher override across all build profiles", () => {
+    const base: ExtensionManifest = {
+      name: "jlceda-typed-mcp-bridge",
+      uuid: "7c4e9b2a1d8f4063a5c2e7b194d6f803",
+      displayName: "AI 助手桥接（typed-mcp）",
+      description: "Test description",
+      version: "0.1.2",
+      publisher: "hxl9654",
+      license: "LicenseRef-MITNC-1.0 OR AGPL-3.0-or-later",
+      repository: { type: "github", url: "https://github.com/hxl9654/jlceda-typed-mcp-bridge" },
+      categories: "Other",
+      images: { logo: "./images/logo.png" },
+      entry: "./dist/index",
+      headerMenus: {
+        home: [{ id: "mHome", title: "MCP", menuItems: [{ id: "mItem", title: "Settings" }] }],
+      },
+    };
+
+    const jlcPub = "云凼凼\u2122";
+    expect(buildEffectiveManifest(base, { profile: "release" }).publisher).toBe("hxl9654");
+    expect(buildEffectiveManifest(base, { profile: "release", publisherOverride: `  ${jlcPub}  ` }).publisher).toBe(jlcPub);
+    const smoke = buildEffectiveManifest(base, { profile: "smoke", publisherOverride: jlcPub });
+    expect(smoke.publisher).toBe(jlcPub);
+    expect(smoke.name).toBe("jlceda-typed-mcp-bridge-smoke");
+    expect(smoke.uuid).toBe("a19d3e5b7c2f4810b6d4e2a8c3f19075");
+    const manual = buildEffectiveManifest(base, { profile: "manual", publisherOverride: jlcPub });
+    expect(manual.publisher).toBe(jlcPub);
+    expect(manual.name).toBe("jlceda-typed-mcp-bridge-manual");
+    expect(manual.uuid).toBe("e4b7c2d9f1a64830b5e8d1c7a2f94618");
+    expect(() => buildEffectiveManifest(base, { profile: "release", publisherOverride: "   " })).toThrow(/--publisher/);
+    expect(() => buildEffectiveManifest(base, { profile: "manual", profileUuid: "a19d3e5b7c2f4810b6d4e2a8c3f19075" })).toThrow(/default smoke UUID/);
+    expect(() => buildEffectiveManifest(base, { profile: "smoke", profileUuid: "e4b7c2d9f1a64830b5e8d1c7a2f94618" })).toThrow(/default manual UUID/);
+
+    const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), "jlceda-stage-pub-"));
+    try {
+      fs.mkdirSync(path.join(stageDir, "dist"), { recursive: true });
+      fs.mkdirSync(path.join(stageDir, "images"), { recursive: true });
+      fs.mkdirSync(path.join(stageDir, "iframe"), { recursive: true });
+      fs.writeFileSync(path.join(stageDir, "dist", "index.js"), "console.log(1);\n", "utf8");
+      const png = Buffer.alloc(24);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
+      png.writeUInt32BE(13, 8);
+      png.write("IHDR", 12, "ascii");
+      png.writeUInt32BE(256, 16);
+      png.writeUInt32BE(256, 20);
+      fs.writeFileSync(path.join(stageDir, "images", "logo.png"), png);
+      fs.writeFileSync(path.join(stageDir, "iframe", "settings.html"), "<!doctype html>\n", "utf8");
+      fs.writeFileSync(path.join(stageDir, "README.md"), "# test\n", "utf8");
+      fs.writeFileSync(path.join(stageDir, "CHANGELOG.md"), "# changelog\n", "utf8");
+      for (const lic of ["LICENSE", "LICENSE-MITNC-1.0", "LICENSE-AGPL-3.0-or-later"]) {
+        fs.writeFileSync(path.join(stageDir, lic), "license\n", "utf8");
+      }
+
+      expect(() => validateStagedPackage(stageDir, { ...base, publisher: undefined })).toThrow(/"publisher"/);
+      expect(() => validateStagedPackage(stageDir, { ...base, publisher: "   " })).toThrow(/"publisher"/);
+      expect(() => validateStagedPackage(stageDir, { ...base, publisher: jlcPub })).not.toThrow();
+    } finally {
+      fs.rmSync(stageDir, { recursive: true, force: true });
+    }
   });
 });

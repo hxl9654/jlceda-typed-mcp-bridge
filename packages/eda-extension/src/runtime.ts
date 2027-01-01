@@ -1,12 +1,23 @@
 import type { CapabilityOverrides, PresetName } from "@jlceda-typed-mcp/core/browser";
 import { readNonObjectPrototypeProp, type EdaLike } from "./dispatcher.js";
 
+declare const __JLCEDA_BUILD_PROFILE__: string | undefined;
 declare const __JLCEDA_SMOKE_BUILD__: boolean | undefined;
 declare const __JLCEDA_EXT_VERSION__: string | undefined;
 
-export const IS_SMOKE_BUILD = typeof __JLCEDA_SMOKE_BUILD__ !== "undefined" && __JLCEDA_SMOKE_BUILD__ === true;
-export const EXT_VERSION = typeof __JLCEDA_EXT_VERSION__ === "string" && __JLCEDA_EXT_VERSION__ ? __JLCEDA_EXT_VERSION__ : "0.1.1";
-const PROFILE_SUFFIX = IS_SMOKE_BUILD ? "-smoke" : "";
+export type BuildProfile = "release" | "smoke" | "manual";
+
+export const BUILD_PROFILE: BuildProfile =
+  typeof __JLCEDA_BUILD_PROFILE__ === "string" &&
+  (__JLCEDA_BUILD_PROFILE__ === "release" || __JLCEDA_BUILD_PROFILE__ === "smoke" || __JLCEDA_BUILD_PROFILE__ === "manual")
+    ? __JLCEDA_BUILD_PROFILE__
+    : typeof __JLCEDA_SMOKE_BUILD__ !== "undefined" && __JLCEDA_SMOKE_BUILD__ === true
+      ? "smoke"
+      : "release";
+export const IS_SMOKE_BUILD = BUILD_PROFILE === "smoke";
+export const IS_MANUAL_BUILD = BUILD_PROFILE === "manual";
+export const EXT_VERSION = typeof __JLCEDA_EXT_VERSION__ === "string" && __JLCEDA_EXT_VERSION__ ? __JLCEDA_EXT_VERSION__ : "0.1.2";
+const PROFILE_SUFFIX = BUILD_PROFILE === "smoke" ? "-smoke" : BUILD_PROFILE === "manual" ? "-manual" : "";
 export const SERVER_BUNDLE_ASSET_PATH = "assets/jlceda-typed-mcp-server.zip";
 
 export const WS_ID = `jlceda-typed-mcp-bridge${PROFILE_SUFFIX}-ws`;

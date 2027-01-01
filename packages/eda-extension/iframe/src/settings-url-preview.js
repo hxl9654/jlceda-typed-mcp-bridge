@@ -51,7 +51,7 @@
 
       const safeVersion = (raw) => {
         const v = String(raw || "").trim();
-        return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(v) ? v : "0.1.1";
+        return /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(v) ? v : "0.1.2";
       };
 
       const safePreset = (raw) => (raw === "standard" || raw === "strict" ? raw : "review");

@@ -15,6 +15,7 @@ import type { EdaLike } from "./dispatcher.js";
 import {
   EXT_VERSION,
   INSTANCE_ID,
+  IS_MANUAL_BUILD,
   IS_SMOKE_BUILD,
   SERVER_BUNDLE_ASSET_PATH,
   SETTINGS_HTML_PATH,
@@ -389,7 +390,11 @@ export async function openSettingsPanelWithDeps(
     return false;
   }
   try {
-    const title = IS_SMOKE_BUILD ? "AI 助手桥接设置（测试版）" : "AI 助手桥接设置";
+    const title = IS_SMOKE_BUILD
+      ? "AI 助手桥接设置（测试版）"
+      : IS_MANUAL_BUILD
+        ? "AI 助手桥接设置（人工测试版）"
+        : "AI 助手桥接设置";
     // On JLCEDA Pro 4.1.148 `isIFrameAlreadyExist` can return false even for an open dialog,
     // while `openIFrame` returns false if the ID already exists — try open first, then reveal.
     const opened = await iframeApi.openIFrame(SETTINGS_HTML_PATH, 1160, 740, SETTINGS_IFRAME_ID, {

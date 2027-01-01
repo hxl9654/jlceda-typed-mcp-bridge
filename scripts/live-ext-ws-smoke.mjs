@@ -66,14 +66,17 @@ if (!/^[a-f0-9]{32}$/.test(PROD_EXT_UUID)) {
   process.exit(1);
 }
 const DEFAULT_SMOKE_EXT_UUID = "a19d3e5b7c2f4810b6d4e2a8c3f19075";
+const MANUAL_EXT_UUID = "e4b7c2d9f1a64830b5e8d1c7a2f94618";
 const extUuid = process.env.JLCEDA_EEXT_UUID?.trim() || DEFAULT_SMOKE_EXT_UUID;
 if (!/^[a-f0-9]{32}$/i.test(extUuid)) {
   console.error(`Invalid JLCEDA_EEXT_UUID format (expected 32 hex chars): ${extUuid}`);
   process.exit(1);
 }
-if (extUuid.toLowerCase() === PROD_EXT_UUID) {
+// Note: only default release/manual UUIDs are rejected here; keep custom UUID overrides
+// distinct manually (the installed-extension conflict check below still prevents collisions).
+if (extUuid.toLowerCase() === PROD_EXT_UUID || extUuid.toLowerCase() === MANUAL_EXT_UUID) {
   console.error(
-    `Refusing to target production extension UUID ${PROD_EXT_UUID}. ` +
+    `Refusing to target release/manual extension UUID ${extUuid}. ` +
       "Build the coexisting smoke package via 'pnpm --filter @jlceda-typed-mcp/eda-extension package:smoke' " +
       `and use ${DEFAULT_SMOKE_EXT_UUID} (or another dedicated 32-hex test UUID).`,
   );

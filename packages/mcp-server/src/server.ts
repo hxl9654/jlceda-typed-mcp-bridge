@@ -22,7 +22,7 @@ import {
 import { executeToolDef, getEnabledTools, type ToolRuntimeContext } from "./tools/index.js";
 
 export const SERVER_NAME = "jlceda-typed-mcp";
-export const SERVER_VERSION = "0.1.1";
+export const SERVER_VERSION = "0.1.2";
 
 export interface CreateServerDeps {
   readonly capabilities: CapabilityState;

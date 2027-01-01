@@ -97,7 +97,7 @@ describe("eda-extension settings RPC and denials", () => {
     };
     expect(await rpc!({ action: "export_server_bundle" })).toMatchObject({
       ok: true,
-      fileName: "jlceda-typed-mcp-server_v0.1.1.zip",
+      fileName: "jlceda-typed-mcp-server_v0.1.2.zip",
       size: 9,
     });
     expect(savedFiles).toHaveLength(1);
